@@ -3,6 +3,32 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
 
+## 0.3.0
+
+- One Pixi entry point, `pixi run genkey ...`, named after the old script and shaped like `pixi run cgitsync ...` in ComplexGitSync.
+  It replaces the `gk` task; `gk` itself stays the command name for `pipx` installs.
+- Two levels. `genkey` alone makes a key for this machine: one key passphrase, typed by you
+  as with `ssh-keygen`, and no master password or GLYPH. `genkey --universal` also seals the
+  key in the GLYPH under the master password, for every machine.
+- `--derived-passphrase` (implies `--universal`) derives the key passphrase from the master
+  password. `--own-passphrase` and `--glyph` are still accepted.
+- `KeyGen.write_key`, `KeyGen.add_to_agent` and `KeyGen.ssh_key` work without an identity.
+- Every field has a name: `--email`, `--platform`, `--host`, `--profile`, `--name`.
+  The positional form of `genkey.sh` still works.
+- `--password-fd` carries the secrets one per line (master password, then key passphrase).
+- Prompts say which secret they want: "Master password (16+ characters)", "Key passphrase (8+ characters)".
+- `genkey make-universal --email E --name N` moves an existing `~/.ssh` key, made by genkey
+  or by `ssh-keygen`, into the GLYPH. The key file is left as it is (`KeyGen.read_key`).
+- genkey writes the `Host` block to `~/.ssh/config` itself (mode 600), at creation and export,
+  and never changes an existing entry for the same server; `--no-config` skips it. It ends by
+  printing the public key on stderr with the page where it must be pasted.
+- A key passphrase equal to the master password is refused, at creation, export and
+  `make-universal`: a stolen key file must not let anyone test guesses at the master password.
+- A leftover `.pub` file stops a new key before the GLYPH changes, so no key is left orphaned there.
+- `list`, `load` and `export` say plainly when no GLYPH matches the e-mail and master password.
+- Three tutorials in `TUTOS/`: a key for this machine, a key for every machine, and making an
+  existing key universal. The README keeps only what genkey is, the install and the links.
+
 ## 0.2.0
 
 The Bash script becomes the Python package `gk`.

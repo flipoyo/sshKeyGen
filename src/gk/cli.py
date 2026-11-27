@@ -1,13 +1,25 @@
-"""The gk command: a thin parser over KeyGen. No logic lives here (ticket, section 3).
+"""The genkey command (`pixi run genkey`, or `gk` after pipx): a thin parser over KeyGen.
 
-    gk EMAIL [PLATFORM] [HOSTNAME] [PROFILE]     make a key (classic result: ~/.ssh + agent + GLYPH)
-    gk load EMAIL [NAME]                         put GLYPH keys in the agent, nothing on disk
-    gk export EMAIL NAME                         write a GLYPH key to ~/.ssh
-    gk passphrase EMAIL                          print the passphrase of exported key files
-    gk list EMAIL                                list the GLYPH's keys
+No logic lives here (ticket, section 3). Every field has a name:
 
-The password is read with getpass, or from a file descriptor with --password-fd.
-It is never an argument and never an environment value (S6).
+    genkey --email me@x.org --platform github --host laptop    level 1: a key for this machine, as ssh-keygen makes
+    genkey --universal --email me@x.org ...                    level 2: also in your GLYPH, for every machine
+    genkey make-universal --email me@x.org --name NAME         move a level 1 key of ~/.ssh into the GLYPH
+    genkey load --email me@x.org [--name NAME]                 put GLYPH keys in the agent, nothing on disk
+    genkey export --email me@x.org --name NAME                 write a GLYPH key to ~/.ssh
+    genkey passphrase --email me@x.org                         print the derived key-file passphrase
+    genkey list --email me@x.org                               list the GLYPH's keys
+
+The short form `genkey EMAIL [PLATFORM] [HOST] [PROFILE]` still works, as genkey.sh had it.
+
+A key file is protected by a passphrase you type (8+ characters), as ssh-keygen does.
+The master password (16+ characters) is asked only at level 2: --universal, and every
+command that reads the GLYPH. --derived-passphrase derives the key file's passphrase
+from it instead of asking.
+
+Secrets are read with getpass, or from a file descriptor with --password-fd, one per
+line: the master password first when one is needed, then the key passphrase. A secret
+is never an argument and never an environment value (S6).
 """
 
 from __future__ import annotations
@@ -23,16 +35,25 @@ from gk.keygen import (
     KeyGen,
     __version__,
     check_key_passphrase,
+    check_not_master_password,
 )
 
-COMMANDS = {"create", "load", "export", "passphrase", "list"}
+COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list"}
+TOP_LEVEL = {"-h", "--help", "--version"}
+MASTER_PROMPT = "Master password (16+ characters): "
+KEY_PROMPT = "Key passphrase (8+ characters): "
+
+
+def _fd_line(fd: int) -> str:
+    """One line from ``fd``, read unbuffered so the next line stays for the next call."""
+    data = bytearray()
+    while (byte := os.read(fd, 1)) and byte != b"\n":
+        data += byte
+    return data.decode("utf-8").rstrip("\r")
 
 
 def _secret(prompt: str, fd: int | None) -> str:
-    if fd is not None:
-        with os.fdopen(fd, "r", closefd=False) as handle:
-            return handle.readline().rstrip("\r\n")
-    return getpass.getpass(prompt)
+    return _fd_line(fd) if fd is not None else getpass.getpass(prompt)
 
 
 def _new_secret(prompt: str, fd: int | None) -> str:
@@ -42,55 +63,179 @@ def _new_secret(prompt: str, fd: int | None) -> str:
     return first
 
 
-def _own_passphrase() -> str:
-    """S9: typed twice, at least 8 characters, never empty."""
-    first = getpass.getpass("Key file passphrase (8+ characters): ")
-    check_key_passphrase(first)
+def _own_passphrase(fd: int | None, master: str | None = None) -> str:
+    """S9: at least 8 characters, never empty, typed twice at a terminal, not the master password."""
+    if fd is not None:
+        passphrase = _fd_line(fd)
+        check_key_passphrase(passphrase, master)
+        return passphrase
+    first = getpass.getpass(KEY_PROMPT)
+    check_key_passphrase(first, master)
     if getpass.getpass("Again: ") != first:
         raise GkError("the two entries differ")
     return first
 
 
 def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="gk", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="genkey", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"gk {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
+    def field(sp: argparse.ArgumentParser, name: str, help_text: str, *aliases: str) -> None:
+        """A field given by name (--email X) or, as before, by position."""
+        sp.add_argument(name, nargs="?", metavar=name.upper(), help=argparse.SUPPRESS)
+        sp.add_argument(f"--{name}", *aliases, dest=f"{name}_opt", metavar=name.upper(), help=help_text)
+
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--password-fd", type=int, metavar="N", help="read the password from file descriptor N")
+        field(sp, "email", "your login, e.g. me@x.org (required)")
+        sp.add_argument("--password-fd", type=int, metavar="N",
+                        help="read secrets from file descriptor N, one per line: master password, key passphrase")
         sp.add_argument("--ssh-dir", metavar="DIR", help="default: ~/.ssh")
 
+    def passphrase_choice(sp: argparse.ArgumentParser) -> None:
+        group = sp.add_mutually_exclusive_group()
+        group.add_argument("--derived-passphrase", action="store_true",
+                           help="derive the key file passphrase from the master password (implies --universal)")
+        group.add_argument("--own-passphrase", action="store_true", help=argparse.SUPPRESS)  # the default now
+
     c = sub.add_parser("create", help="make a key (the default when no command is given)")
-    c.add_argument("email")
-    c.add_argument("platform", nargs="?", default="")
-    c.add_argument("hostname", nargs="?", default="")
-    c.add_argument("profile", nargs="?", default="")
-    c.add_argument("--no-export", action="store_true", help="GLYPH only; write nothing to ~/.ssh")
-    c.add_argument("--no-agent", action="store_true")
-    c.add_argument("--own-passphrase", action="store_true", help="type the key file passphrase yourself (8+ characters)")
     common(c)
+    field(c, "platform", "github, gitlab or codeberg; leave out for a generic key")
+    field(c, "host", "a name for this machine, e.g. laptop", "--hostname")
+    field(c, "profile", "an extra name part, e.g. pro")
+    c.add_argument("--universal", action="store_true",
+                   help="level 2: also keep the key in your GLYPH, under a master password, for every machine")
+    c.add_argument("--glyph", dest="universal", action="store_true", help=argparse.SUPPRESS)
+    passphrase_choice(c)
+    c.add_argument("--no-export", action="store_true", help="GLYPH only; write nothing to ~/.ssh (implies --universal)")
+    c.add_argument("--no-agent", action="store_true", help="do not load the key into the ssh-agent")
+    c.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
+    mu = sub.add_parser("make-universal", help="put an existing ~/.ssh key in your GLYPH; the file is unchanged")
+    common(mu)
+    field(mu, "name", "the key file in ~/.ssh, e.g. id_ed25519_github_laptop (required)")
     ld = sub.add_parser("load", help="load GLYPH keys into the ssh-agent; nothing is written to disk")
-    ld.add_argument("email")
-    ld.add_argument("name", nargs="?")
-    ld.add_argument("--lifetime", type=int, default=3600, metavar="SECONDS", help="agent lifetime (default 3600)")
     common(ld)
+    field(ld, "name", "one key, e.g. id_ed25519_github_laptop (default: all)")
+    ld.add_argument("--lifetime", type=int, default=3600, metavar="SECONDS", help="agent lifetime (default 3600)")
     ex = sub.add_parser("export", help="write a GLYPH key to ~/.ssh")
-    ex.add_argument("email")
-    ex.add_argument("name")
-    ex.add_argument("--own-passphrase", action="store_true")
     common(ex)
-    ps = sub.add_parser("passphrase", help="print the passphrase of exported key files (it is a secret)")
-    ps.add_argument("email")
+    field(ex, "name", "the key, e.g. id_ed25519_github_laptop (required)")
+    passphrase_choice(ex)
+    ex.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
+    ps = sub.add_parser("passphrase", help="print the derived key-file passphrase (it is a secret)")
     common(ps)
     ls = sub.add_parser("list", help="list the GLYPH's keys")
-    ls.add_argument("email")
     common(ls)
     return p
 
 
+def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str, *, required: bool) -> None:
+    """Fold --NAME and the positional NAME into args.NAME."""
+    positional, named = getattr(args, name, None), getattr(args, f"{name}_opt", None)
+    if positional and named and positional != named:
+        parser.error(f"{name} given twice: {positional!r} and {named!r}")
+    value = named or positional
+    if required and not value:
+        parser.error(f"--{name} is required")
+    setattr(args, name, value or "")
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    _merge(parser, args, "email", required=True)
+    for name in ("platform", "host", "profile"):
+        if args.command == "create":
+            _merge(parser, args, name, required=False)
+    if args.command in {"load", "export", "make-universal"}:
+        _merge(parser, args, "name", required=args.command != "load")
+        args.name = args.name or None
+    return args
+
+
+def _create(args: argparse.Namespace) -> int:
+    """Level 1 by default: a key for this machine. Level 2, --universal: also sealed in the GLYPH."""
+    fd = args.password_fd
+    glyph = args.universal or args.derived_passphrase or args.no_export
+    key = KeyGen.ssh_key(args.platform, args.host, args.profile)
+    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
+    if not args.no_export and any((ssh_dir / name).exists() for name in (key.repo, key.repo + ".pub")):
+        raise GkError(f"an ssh key already exists: {ssh_dir / key.repo}")  # checked before the GLYPH changes
+    master = _new_secret(MASTER_PROMPT, fd) if glyph else None
+    kg = KeyGen(args.email, master) if master is not None else None
+    own = None if args.no_export or args.derived_passphrase else _own_passphrase(fd, master)
+    if kg is not None:
+        print(f"GLYPH   : {kg.glyph_add(key)}")
+    path = None
+    if not args.no_export:
+        path = kg.write(key, ssh_dir, passphrase=own) if kg else KeyGen.write_key(key, own, ssh_dir, comment=args.email)
+        print(f"KEY PATH: {path}")
+    if not args.no_agent and os.environ.get("SSH_AUTH_SOCK"):
+        KeyGen.add_to_agent(key)
+        print("agent   : loaded")
+    if path and args.platform and not args.no_config:
+        _config(args.platform, path, ssh_dir)
+    elif path and not args.platform:
+        try:
+            print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
+        except GkError as error:
+            print(f"config  : no example: {error}")
+    public_path = path.with_name(path.name + ".pub") if path else None
+    public_line = public_path.read_text(encoding="utf-8").strip() if public_path else f"{key.public} {args.email}"
+    if path and own is None:
+        print("The key file's passphrase is derived from your master password: use  genkey load  or  genkey passphrase.")
+    if kg is None:
+        print("This key is for this machine only. For a key on every machine: pixi run genkey --universal ...")
+    sys.stdout.flush()
+    message = KeyGen.registration_message(args.platform, public_line, public_path or "KEY.pub")
+    print("\n" + message, file=sys.stderr)  # the next step, last
+    return 0
+
+
+def _config(platform: str, key_path: Path, ssh_dir: Path) -> None:
+    try:
+        config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config")
+    except GkError as error:  # the key is already written: say why the config is not, and carry on
+        print(f"config  : not written: {error}")
+        return
+    host = KeyGen.test_command(platform).split("@")[1]
+    if written:
+        print(f"config  : {config} now sends {host} to this key")
+    else:
+        print(f"config  : {config} already has a 'Host {host}' entry; left unchanged.\n"
+              f"          To use this key there, set its IdentityFile line to {key_path}")
+
+
+def _make_universal(args: argparse.Namespace) -> int:
+    """Level 1 to level 2: seal an existing key file in the GLYPH. The file stays as it is."""
+    fd = args.password_fd
+    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
+    path = ssh_dir / args.name
+    encrypted = KeyGen.key_file_is_encrypted(path)  # refuses a missing or foreign file before any prompt
+    master = _new_secret(MASTER_PROMPT, fd)
+    kg = KeyGen(args.email, master)
+    passphrase = _secret(KEY_PROMPT.replace("(8+ characters)", "of this key file"), fd) if encrypted else None
+    key = KeyGen.read_key(path, passphrase)
+    try:
+        check_not_master_password(passphrase, master)
+    except GkError:
+        raise GkError(f"this key file's passphrase is your master password: change it first with  ssh-keygen -p -f {path}") from None
+    print(f"GLYPH   : {kg.glyph_add(key)}")
+    print(f"{key.repo} is now universal: use it on any machine with  genkey export  or  genkey load.")
+    print(f"Its file {path} is unchanged.")
+    return 0
+
+
 def _run(args: argparse.Namespace) -> int:
-    password = (_new_secret if args.command == "create" else _secret)("Password: ", args.password_fd)
-    kg = KeyGen(args.email, password)
+    if args.command == "create":
+        return _create(args)
+    if args.command == "make-universal":
+        return _make_universal(args)
+    fd = args.password_fd
+    master = _secret(MASTER_PROMPT, fd)
+    kg = KeyGen(args.email, master)
+    if args.command != "passphrase" and not kg.glyph_path().exists():
+        raise GkError(f"no GLYPH for this e-mail and master password: {kg.glyph_path()} does not exist")
     if args.command == "passphrase":
         print("Anyone with this passphrase and your key file can use the key.", file=sys.stderr)
         print(kg.passphrase())
@@ -107,47 +252,27 @@ def _run(args: argparse.Namespace) -> int:
             kg.load_into_agent(key, lifetime=args.lifetime)
             print(f"loaded {key.repo} for {args.lifetime}s")
         return 0
-    if args.command == "export":
-        found = kg.find(args.name)
-        if not found:
-            raise GkError("no such key in the GLYPH")
-        path = kg.write(found[0], args.ssh_dir, passphrase=_own_passphrase() if args.own_passphrase else None)
-        print(f"exported {path}")
-        return 0
-
-    # create
-    key = kg.ssh_key(args.platform, args.hostname, args.profile)
-    own = _own_passphrase() if args.own_passphrase and not args.no_export else None
-    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
-    if not args.no_export and (ssh_dir / key.repo).exists():
-        raise GkError(f"an ssh key already exists: {ssh_dir / key.repo}")
-    glyph = kg.glyph_add(key)
-    print(f"GLYPH   : {glyph}")
-    path = None
-    if not args.no_export:
-        path = kg.write(key, ssh_dir, passphrase=own)
-        print(f"KEY PATH: {path}")
-    if not args.no_agent and os.environ.get("SSH_AUTH_SOCK"):
-        kg.load_into_agent(key)
-        print("agent   : loaded")
-    print(f"\nPUBLIC KEY\n{key.public} {args.email}\n")
-    print(f"SSH CONFIG\n{kg.ssh_config(args.platform, path or key.repo)}")
-    if args.platform:
-        print(f"Register the public key on: {kg.register_url(args.platform)}")
-        print(f"Test command: {kg.test_command(args.platform)}")
-    if path and own is None:
-        print("The key file's passphrase is derived from your password: use  gk load  or  gk passphrase.")
+    # export
+    found = kg.find(args.name)
+    if not found:
+        raise GkError("no such key in the GLYPH")
+    own = None if args.derived_passphrase else _own_passphrase(fd, master)
+    path = kg.write(found[0], args.ssh_dir, passphrase=own)
+    print(f"exported {path}")
+    platform = KeyGen.platform_of(found[0].repo)
+    if platform and not args.no_config:
+        _config(platform, path, path.parent)
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] not in COMMANDS and not argv[0].startswith("-"):
-        argv.insert(0, "create")  # classic form: gk EMAIL [PLATFORM] [HOSTNAME] [PROFILE]
+    if argv and argv[0] not in COMMANDS and argv[0] not in TOP_LEVEL:
+        argv.insert(0, "create")  # genkey --email X ...  or the short form  genkey EMAIL [PLATFORM] [HOST] [PROFILE]
     try:
-        return _run(_parser().parse_args(argv))
+        return _run(_parse(argv))
     except GkError as error:
-        print(f"gk: {error}", file=sys.stderr)
+        print(f"genkey: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

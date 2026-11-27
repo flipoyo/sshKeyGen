@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -222,12 +223,13 @@ def test_no_agent_is_a_clear_error(kg):
 
 # --- S6: the secret leaves no trace ------------------------------------------------------------------------
 
-def run_cli(args, password, env, extra_input=""):
+def run_cli(args, env, *secrets):
+    """Secrets go through --password-fd, one per line: the master password if any, then the key passphrase."""
     read, write = os.pipe()
-    os.write(write, (password + "\n").encode())
+    os.write(write, "".join(s + "\n" for s in secrets).encode())
     os.close(write)
     result = subprocess.run([sys.executable, "-m", "gk", *args, "--password-fd", str(read)], capture_output=True,
-                            text=True, env=env, pass_fds=(read,), cwd=ROOT, input=extra_input, check=False)
+                            text=True, env=env, pass_fds=(read,), cwd=ROOT, check=False)
     os.close(read)
     return result
 
@@ -237,16 +239,180 @@ def cli_env(isolated, tmp_path, agent):
     return {**os.environ, "PYTHONPATH": str(ROOT / "src"), "HOME": str(isolated)}
 
 
-def test_classic_create_gives_key_glyph_and_agent_entry(cli_env, isolated, agent):
-    result = run_cli(["me@x.org", "github", "laptop", "pro", "--no-agent"], PASSWORD, cli_env)
+KEY_PASSPHRASE = "my own key passphrase"
+
+
+def key_opens_with(path: Path, passphrase: str) -> bool:
+    from cryptography.hazmat.primitives.serialization import load_ssh_private_key
+
+    try:
+        load_ssh_private_key(path.read_bytes(), password=passphrase.encode())
+    except ValueError:
+        return False
+    return True
+
+
+def glyph_files(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "glyphs").glob("*.glyph")) if (tmp_path / "glyphs").exists() else []
+
+
+def test_simple_key_asks_only_the_key_passphrase_and_writes_no_glyph(cli_env, isolated, tmp_path):
+    result = run_cli(["--email", "me@x.org", "--platform", "github", "--host", "laptop", "--no-agent"],
+                     cli_env, KEY_PASSPHRASE)
     assert result.returncode == 0, result.stderr
-    assert (isolated / ".ssh" / "id_ed25519_github_laptop_pro").exists()
-    assert "Host github.com" in result.stdout and "github.com/settings/keys" in result.stdout
-    assert PASSWORD not in result.stdout + result.stderr
+    key = isolated / ".ssh" / "id_ed25519_github_laptop"
+    assert key_opens_with(key, KEY_PASSPHRASE)
+    assert (isolated / ".ssh" / "id_ed25519_github_laptop.pub").read_text().endswith(" me@x.org\n")
+    assert glyph_files(tmp_path) == [] and "GLYPH" not in result.stdout
+    assert KEY_PASSPHRASE not in result.stdout + result.stderr
+
+
+# --- the ssh config is written for you, and the public key is handed over on stderr ---------------------------
+
+def test_create_writes_the_ssh_config_and_prints_the_public_key_on_stderr(cli_env, isolated):
+    result = run_cli(["--email", "me@x.org", "--platform", "github", "--host", "laptop", "--no-agent"],
+                     cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    ssh = isolated / ".ssh"
+    config = ssh / "config"
+    assert oct(config.stat().st_mode & 0o777) == "0o600"
+    assert config.read_text() == KeyGen.ssh_config("github", ssh / "id_ed25519_github_laptop")
+    public_line = (ssh / "id_ed25519_github_laptop.pub").read_text().strip()
+    assert public_line in result.stderr and public_line not in result.stdout
+    assert "https://github.com/settings/keys" in result.stderr and "ssh -T git@github.com" in result.stderr
+
+
+def test_an_existing_host_entry_is_left_unchanged(cli_env, isolated):
+    ssh = isolated / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "config").write_text("Host *\n    ServerAliveInterval 60\n\nhost GitHub.com\n    IdentityFile ~/.ssh/old\n")
+    before = (ssh / "config").read_text()
+    result = run_cli(["--email", "me@x.org", "--platform", "github", "--no-agent"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert (ssh / "config").read_text() == before
+    assert "left unchanged" in result.stdout and str(ssh / "id_ed25519_github") in result.stdout
+
+
+def test_a_config_with_other_hosts_gets_the_block_appended(cli_env, isolated):
+    ssh = isolated / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "config").write_text("Host myserver\n    User me")  # no final newline
+    assert run_cli(["--email", "me@x.org", "--platform", "gitlab", "--no-agent"], cli_env,
+                   KEY_PASSPHRASE).returncode == 0
+    text = (ssh / "config").read_text()
+    assert text.startswith("Host myserver\n    User me\n\nHost gitlab.com\n")
+    assert KeyGen.ssh_config_has_host(text, "gitlab.com") and KeyGen.ssh_config_has_host(text, "myserver")
+
+
+def test_no_config_flag_and_generic_keys_leave_the_config_alone(cli_env, isolated):
+    assert run_cli(["--email", "me@x.org", "--platform", "codeberg", "--no-config", "--no-agent"],
+                   cli_env, KEY_PASSPHRASE).returncode == 0
+    result = run_cli(["--email", "me@x.org", "--no-agent"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert not (isolated / ".ssh" / "config").exists()
+    assert "authorized_keys" in result.stderr
+
+
+def test_export_writes_the_config_for_the_platform_in_the_key_name(cli_env, isolated):
+    assert run_cli(["--email", "me@x.org", "--platform", "gitlab", "--host", "a", "--no-export", "--no-agent"],
+                   cli_env, PASSWORD).returncode == 0
+    result = run_cli(["export", "--email", "me@x.org", "--name", "id_ed25519_gitlab_a"], cli_env,
+                     PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    config = (isolated / ".ssh" / "config").read_text()
+    assert "Host gitlab.com" in config and str(isolated / ".ssh" / "id_ed25519_gitlab_a") in config
+
+
+@pytest.mark.skipif(not shutil.which("ssh"), reason="ssh not available")
+def test_a_home_with_a_space_gives_a_config_ssh_accepts(cli_env, tmp_path):
+    home = tmp_path / "my home"
+    home.mkdir()
+    env = {**cli_env, "HOME": str(home)}
+    result = run_cli(["--email", "me@x.org", "--platform", "github", "--no-agent"], env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    config = home / ".ssh" / "config"
+    parsed = subprocess.run(["ssh", "-G", "-F", str(config), "github.com"], capture_output=True, text=True, check=False)
+    assert parsed.returncode == 0, parsed.stderr
+    assert f"identityfile {home / '.ssh' / 'id_ed25519_github'}" in parsed.stdout
+
+
+def test_a_key_path_with_a_double_quote_is_refused_in_a_config():
+    with pytest.raises(GkError):
+        KeyGen.ssh_config("github", '/tmp/a"b/id_ed25519')
+
+
+def test_ssh_config_host_detection():
+    assert KeyGen.ssh_config_has_host("Host=github.com\n", "github.com")
+    assert KeyGen.ssh_config_has_host("  HOST a.org github.com\n", "github.com")
+    assert not KeyGen.ssh_config_has_host("Hostname github.com\nHost *\n", "github.com")
+    assert KeyGen.platform_of("id_ed25519_github_laptop") == "github" and KeyGen.platform_of("id_ed25519") == ""
+
+
+def test_positional_form_of_genkey_sh_still_works(cli_env, isolated):
+    result = run_cli(["me@x.org", "github", "laptop", "pro", "--no-agent"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert key_opens_with(isolated / ".ssh" / "id_ed25519_github_laptop_pro", KEY_PASSPHRASE)
+
+
+def test_simple_key_loads_into_the_agent(cli_env, agent):
+    result = run_cli(["--email", "me@x.org", "--platform", "github"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert len(agent_keys(agent)) == 1
+
+
+def test_glyph_key_asks_master_password_then_key_passphrase(cli_env, isolated, tmp_path, kg):
+    result = run_cli(["--email", "me@x.org", "--platform", "github", "--host", "a", "--universal", "--no-agent"],
+                     cli_env, PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    key = isolated / ".ssh" / "id_ed25519_github_a"
+    assert key_opens_with(key, KEY_PASSPHRASE) and not key_opens_with(key, kg.passphrase())
+    assert [k.repo for k in kg.glyph_keys()] == ["id_ed25519_github_a"]
+    assert PASSWORD not in result.stdout + result.stderr and KEY_PASSPHRASE not in result.stdout + result.stderr
+
+
+def test_derived_passphrase_implies_universal(cli_env, isolated, kg):
+    result = run_cli(["--email", "me@x.org", "--platform", "gitlab", "--derived-passphrase", "--no-agent"],
+                     cli_env, PASSWORD)
+    assert result.returncode == 0, result.stderr
+    assert key_opens_with(isolated / ".ssh" / "id_ed25519_gitlab", kg.passphrase())
+    assert [k.repo for k in kg.glyph_keys()] == ["id_ed25519_gitlab"]
+
+
+def test_glyph_is_a_hidden_alias_of_universal(cli_env, kg):
+    result = run_cli(["--email", "me@x.org", "--glyph", "--no-agent"], cli_env, PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert [k.repo for k in kg.glyph_keys()] == ["id_ed25519"]
+
+
+def test_own_passphrase_flag_is_still_accepted(cli_env, isolated):
+    result = run_cli(["me@x.org", "codeberg", "--own-passphrase", "--no-agent"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert key_opens_with(isolated / ".ssh" / "id_ed25519_codeberg", KEY_PASSPHRASE)
+
+
+def test_short_key_passphrase_is_refused_before_anything_is_written(cli_env, isolated):
+    result = run_cli(["--email", "me@x.org", "--no-agent"], cli_env, "short")
+    assert result.returncode == 1 and "at least 8" in result.stderr
+    assert not (isolated / ".ssh").exists()
+
+
+def test_weak_master_password_is_refused(cli_env):
+    result = run_cli(["--email", "me@x.org", "--universal"], cli_env, "short")
+    assert result.returncode == 1 and "at least 16" in result.stderr
+
+
+def test_a_field_given_twice_differently_is_refused(cli_env):
+    result = run_cli(["create", "me@x.org", "--email", "other@x.org"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 2 and "email given twice" in result.stderr
+
+
+def test_email_is_required(cli_env):
+    result = run_cli(["create", "--platform", "github"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 2 and "--email is required" in result.stderr
 
 
 def test_cli_secret_not_in_argv_and_not_in_output(cli_env):
-    result = run_cli(["me@x.org", "--no-export", "--no-agent"], PASSWORD, cli_env)
+    result = run_cli(["me@x.org", "--no-export", "--no-agent"], cli_env, PASSWORD)
     assert result.returncode == 0, result.stderr
     assert PASSWORD not in result.stdout + result.stderr
 
@@ -259,25 +425,133 @@ def test_cli_has_no_password_argument():
     assert "--password " not in flags + " " and "--password-fd" in flags
 
 
-def test_weak_cli_password_is_refused(cli_env):
-    result = run_cli(["me@x.org"], "short", cli_env)
-    assert result.returncode == 1 and "at least 16" in result.stderr
-
-
 def test_load_then_list_from_glyph_only(cli_env, isolated, agent):
-    assert run_cli(["me@x.org", "github", "a", "--no-export", "--no-agent"], PASSWORD, cli_env).returncode == 0
+    assert run_cli(["me@x.org", "github", "a", "--no-export", "--no-agent"], cli_env, PASSWORD).returncode == 0
     ssh_before = snapshot(isolated)
-    result = run_cli(["load", "me@x.org"], PASSWORD, cli_env)
+    result = run_cli(["load", "--email", "me@x.org"], cli_env, PASSWORD)
     assert result.returncode == 0, result.stderr
     assert snapshot(isolated) == ssh_before
     assert len(agent_keys(agent)) == 1
-    listed = run_cli(["list", "me@x.org"], PASSWORD, cli_env)
+    listed = run_cli(["list", "--email", "me@x.org"], cli_env, PASSWORD)
     assert "id_ed25519_github_a" in listed.stdout
 
 
+def test_export_by_name_with_own_passphrase(cli_env, isolated):
+    assert run_cli(["--email", "me@x.org", "--platform", "github", "--no-export", "--no-agent"],
+                   cli_env, PASSWORD).returncode == 0
+    result = run_cli(["export", "--email", "me@x.org", "--name", "id_ed25519_github"], cli_env,
+                     PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert key_opens_with(isolated / ".ssh" / "id_ed25519_github", KEY_PASSPHRASE)
+
+
 def test_passphrase_command_matches_the_class(cli_env, kg):
-    result = run_cli(["passphrase", "me@x.org"], PASSWORD, cli_env)
+    result = run_cli(["passphrase", "--email", "me@x.org"], cli_env, PASSWORD)
     assert result.stdout.strip() == kg.passphrase()
+
+
+def test_write_key_needs_no_identity_and_checks_the_passphrase(isolated):
+    key = KeyGen.ssh_key("github", "box")
+    with pytest.raises(PolicyError):
+        KeyGen.write_key(key, "short")
+    path = KeyGen.write_key(key, KEY_PASSPHRASE, comment="me@x.org")
+    assert key_opens_with(path, KEY_PASSPHRASE)
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and oct(path.parent.stat().st_mode & 0o777) == "0o700"
+
+
+# --- make-universal: a level 1 key moves into the GLYPH ------------------------------------------------
+
+def test_make_universal_moves_a_level_1_key_into_the_glyph(cli_env, isolated, kg, agent):
+    assert run_cli(["--email", "me@x.org", "--platform", "github", "--host", "box", "--no-agent"],
+                   cli_env, KEY_PASSPHRASE).returncode == 0
+    key_file = isolated / ".ssh" / "id_ed25519_github_box"
+    before = key_file.read_bytes()
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519_github_box"],
+                     cli_env, PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    assert key_file.read_bytes() == before  # the file is left as it is
+    (sealed,) = kg.glyph_keys()
+    assert sealed.repo == "id_ed25519_github_box"
+    assert sealed.public.split()[1] == (isolated / ".ssh" / "id_ed25519_github_box.pub").read_text().split()[1]
+    assert PASSWORD not in result.stdout + result.stderr and KEY_PASSPHRASE not in result.stdout + result.stderr
+    assert run_cli(["load", "--email", "me@x.org"], cli_env, PASSWORD).returncode == 0
+    assert len(agent_keys(agent)) == 1
+
+
+def test_make_universal_refuses_a_wrong_key_passphrase_and_writes_no_glyph(cli_env, isolated, tmp_path):
+    assert run_cli(["--email", "me@x.org", "--no-agent"], cli_env, KEY_PASSPHRASE).returncode == 0
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519"],
+                     cli_env, PASSWORD, "not the passphrase")
+    assert result.returncode == 1 and "wrong passphrase" in result.stderr
+    assert glyph_files(tmp_path) == []
+
+
+def test_make_universal_refuses_a_missing_file_before_asking_anything(cli_env):
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519_nothing"], cli_env)
+    assert result.returncode == 1 and "no key file" in result.stderr
+
+
+def test_make_universal_refuses_a_key_already_in_the_glyph(cli_env, isolated):
+    assert run_cli(["--universal", "--email", "me@x.org", "--no-agent"], cli_env,
+                   PASSWORD, KEY_PASSPHRASE).returncode == 0
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519"],
+                     cli_env, PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 1 and "already holds" in result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="ssh-keygen not available")
+def test_make_universal_takes_a_key_made_by_ssh_keygen_without_passphrase(cli_env, isolated, kg):
+    ssh = isolated / ".ssh"
+    ssh.mkdir(mode=0o700)
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(ssh / "id_ed25519")], check=True)
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519"], cli_env, PASSWORD)
+    assert result.returncode == 0, result.stderr
+    assert [k.repo for k in kg.glyph_keys()] == ["id_ed25519"]
+
+
+def test_read_key_refuses_what_is_not_a_key(isolated):
+    junk = isolated / "junk"
+    junk.write_text("hello")
+    with pytest.raises(GkError):
+        KeyGen.key_file_is_encrypted(junk)
+
+
+# --- the key passphrase never equals the master password; nothing is left half-written --------------------
+
+def test_universal_key_passphrase_equal_to_master_is_refused_before_anything_is_written(cli_env, isolated, tmp_path):
+    result = run_cli(["--universal", "--email", "me@x.org", "--no-agent"], cli_env, PASSWORD, PASSWORD)
+    assert result.returncode == 1 and "differ from the master password" in result.stderr
+    assert glyph_files(tmp_path) == [] and not (isolated / ".ssh").exists()
+
+
+def test_export_passphrase_equal_to_master_is_refused(cli_env, isolated):
+    assert run_cli(["--email", "me@x.org", "--no-export", "--no-agent"], cli_env, PASSWORD).returncode == 0
+    result = run_cli(["export", "--email", "me@x.org", "--name", "id_ed25519"], cli_env, PASSWORD, PASSWORD)
+    assert result.returncode == 1 and "differ from the master password" in result.stderr
+    assert not (isolated / ".ssh" / "id_ed25519").exists()
+
+
+def test_make_universal_refuses_a_key_file_locked_by_the_master_password(cli_env, isolated, tmp_path):
+    KeyGen.write_key(KeyGen.ssh_key(), PASSWORD, isolated / ".ssh")
+    result = run_cli(["make-universal", "--email", "me@x.org", "--name", "id_ed25519"], cli_env, PASSWORD, PASSWORD)
+    assert result.returncode == 1 and "ssh-keygen -p" in result.stderr
+    assert glyph_files(tmp_path) == []
+
+
+def test_a_leftover_pub_file_stops_create_before_the_glyph_changes(cli_env, isolated, tmp_path):
+    ssh = isolated / ".ssh"
+    ssh.mkdir(mode=0o700)
+    (ssh / "id_ed25519_github.pub").write_text("ssh-ed25519 AAAA old\n")
+    result = run_cli(["--universal", "--email", "me@x.org", "--platform", "github", "--no-agent"],
+                     cli_env, PASSWORD, KEY_PASSPHRASE)
+    assert result.returncode == 1 and "already exists" in result.stderr
+    assert glyph_files(tmp_path) == []
+
+
+def test_list_with_a_wrong_master_password_says_there_is_no_glyph(cli_env):
+    assert run_cli(["--email", "me@x.org", "--no-export", "--no-agent"], cli_env, PASSWORD).returncode == 0
+    result = run_cli(["list", "--email", "me@x.org"], cli_env, "another long master password 7")
+    assert result.returncode == 1 and "no GLYPH for this e-mail and master password" in result.stderr
 
 
 # --- versions agree ---------------------------------------------------------------------------------------------

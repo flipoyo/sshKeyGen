@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "0.2.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "0.3.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -88,6 +88,7 @@ _COMMON = frozenset({
     "administrator1234", "changemechangeme1", "correcthorsebatterystaple",
 })
 _NAME_PART = re.compile(r"^[A-Za-z0-9._-]*$")
+_HOST_LINE = re.compile(r"^\s*host\s*(?:=\s*|\s)(.+)$", re.IGNORECASE)
 
 
 class GkError(ValueError):
@@ -139,12 +140,25 @@ def check_password(password: str, login: str = "") -> None:
         raise PolicyError("the password must not contain your login")
 
 
-def check_key_passphrase(passphrase: str) -> None:
-    """S9: a passphrase a person types for a key file. Where ssh-keygen accepts '' and 5 characters."""
+def check_key_passphrase(passphrase: str, master_password: str | None = None) -> None:
+    """S9: a passphrase a person types for a key file. Where ssh-keygen accepts '' and 5 characters.
+
+    With ``master_password``, the two must differ: a key file's passphrase falls to OpenSSH's
+    bcrypt, far cheaper to attack than the GLYPH's Argon2id, so a stolen key file must not
+    let anyone test guesses at the master password.
+    """
     if not passphrase or not passphrase.strip():
         raise PolicyError("an empty key passphrase is refused")
     if len(passphrase) < MIN_KEY_PASSPHRASE:
         raise PolicyError(f"a key passphrase must have at least {MIN_KEY_PASSPHRASE} characters")
+    check_not_master_password(passphrase, master_password)
+
+
+def check_not_master_password(passphrase: str | None, master_password: str | None) -> None:
+    """Refuse a key file passphrase equal to the master password (see check_key_passphrase)."""
+    if passphrase and master_password and (
+            unicodedata.normalize("NFC", passphrase) == unicodedata.normalize("NFC", master_password)):
+        raise PolicyError("the key passphrase must differ from the master password")
 
 
 def _part(value: str, what: str) -> str:
@@ -229,6 +243,30 @@ def _write_private(path: Path, data: bytes, *, replace: bool = False) -> None:
         raise
 
 
+def _export(key: SshKey, passphrase: str, ssh_dir: str | Path | None, comment: str) -> Path:
+    """Write ``key`` to ``ssh_dir`` (700), encrypted (600), with a public half (644). Never overwrites."""
+    directory = Path(ssh_dir).expanduser() if ssh_dir else Path.home() / ".ssh"
+    directory.mkdir(parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)
+    path = directory / _part(key.repo, "key name")
+    pub_path = path.with_name(path.name + ".pub")
+    if path.exists() or pub_path.exists():
+        raise GkError(f"an ssh key already exists: {path}")
+    private = load_ssh_private_key(key.private.encode(), password=None).private_bytes(
+        Encoding.PEM, PrivateFormat.OpenSSH, BestAvailableEncryption(passphrase.encode()))
+    _write_private(path, private)
+    pub_path.write_text(f"{key.public} {comment}".rstrip() + "\n", encoding="utf-8")
+    os.chmod(pub_path, 0o644)
+    return path
+
+
+def _read_key_file(path: str | Path) -> bytes:
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise GkError(f"no key file: {path}")
+    return path.read_bytes()
+
+
 class KeyGen:
     """A user's identity and everything made from it.
 
@@ -279,7 +317,8 @@ class KeyGen:
 
     # --- keys -------------------------------------------------------------------
 
-    def ssh_key(self, platform: str = "", hostname: str = "", profile: str = "") -> SshKey:
+    @staticmethod
+    def ssh_key(platform: str = "", hostname: str = "", profile: str = "") -> SshKey:
         return SshKey.generate(key_name(platform, hostname, profile), profile)
 
     @staticmethod
@@ -292,41 +331,125 @@ class KeyGen:
 
     @staticmethod
     def ssh_config(platform: str, key_path: str | Path) -> str:
+        """The ``Host`` block for ``platform``. The key path is quoted, so a space cannot break ssh."""
+        if '"' in str(key_path):
+            raise GkError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
         host = PLATFORMS[platform.lower()][0] if platform else "myserver"
         head = "" if platform else "# Generic SSH configuration example\n"
         hostname = host if platform else "example.org"
         user = "git" if platform else "myuser"
         return (f"{head}Host {host}\n    HostName {hostname}\n    User {user}\n"
-                f"    IdentityFile {key_path}\n    IdentitiesOnly yes\n")
+                f"    IdentityFile \"{key_path}\"\n    IdentitiesOnly yes\n")
+
+    @staticmethod
+    def platform_of(name: str) -> str:
+        """The platform a key name carries (``id_ed25519_github_laptop`` -> ``github``), or ''."""
+        parts = name.split("_")
+        return parts[2] if len(parts) > 2 and parts[2] in PLATFORMS else ""
+
+    @staticmethod
+    def ssh_config_has_host(text: str, host: str) -> bool:
+        """Whether an ssh config already has a ``Host`` line naming ``host`` exactly (case-insensitive)."""
+        for line in text.splitlines():
+            match = _HOST_LINE.match(line)
+            if match and host.lower() in (token.lower() for token in match.group(1).split()):
+                return True
+        return False
+
+    @classmethod
+    def add_ssh_config(cls, platform: str, key_path: str | Path,
+                       config_path: str | Path | None = None) -> tuple[Path, bool]:
+        """Add the platform's ``Host`` block to ``~/.ssh/config`` (mode 600), so ssh uses this key.
+
+        An existing ``Host`` entry for the same server is never changed: ssh obeys the first
+        entry it finds, and rewriting a person's config could break what works. Returns the
+        config path and whether the block was written.
+        """
+        if not platform:
+            raise GkError("an ssh config block is written for github, gitlab or codeberg only")
+        host = PLATFORMS[platform.lower()][0]
+        path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        if cls.ssh_config_has_host(existing, host):
+            return path, False
+        separator = "" if not existing else "\n" if existing.endswith("\n") else "\n\n"
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as handle:
+            handle.write(separator + cls.ssh_config(platform, key_path))
+        os.chmod(path, 0o600)
+        return path, True
+
+    @staticmethod
+    def registration_message(platform: str, public_line: str, public_path: str | Path = "KEY.pub") -> str:
+        """What to do with the public key: where to paste it, then how to test."""
+        if not platform:
+            return (f"Your public key:\n\n{public_line}\n\n"
+                    f"Add it to ~/.ssh/authorized_keys on the server, e.g. with  ssh-copy-id -i {public_path} USER@SERVER\n")
+        return (f"Copy this line and paste it at {PLATFORMS[platform.lower()][1]} (\"New SSH key\"):\n\n"
+                f"{public_line}\n\nThen test:  {KeyGen.test_command(platform)}\n")
 
     # --- the ~/.ssh export (S1: optional; S9: a typed passphrase is checked) ---------
 
+    @staticmethod
+    def write_key(key: SshKey, passphrase: str, ssh_dir: str | Path | None = None, *, comment: str = "") -> Path:
+        """The simple use, with no identity and no GLYPH: write ``key`` as ``ssh-keygen`` would.
+
+        ``passphrase`` is the one the user typed (S9: 8+ characters, never empty). It is not
+        compared with a master password: a caller that holds one must call
+        ``check_not_master_password`` first, as the CLI does. The
+        directory is 700, the private key 600 and encrypted, the public half 644. Never overwrites.
+        """
+        check_key_passphrase(passphrase)
+        return _export(key, passphrase, ssh_dir, comment)
+
     def write(self, key: SshKey, ssh_dir: str | Path | None = None, *,
               passphrase: str | None = None, comment: str | None = None) -> Path:
-        """Export ``key`` to ``ssh_dir`` (700), encrypted (600) with a public half (644). Never overwrites."""
+        """Export ``key``; without ``passphrase``, the one derived from the identity (GLYPH mode).
+
+        The master password is not kept, so a typed ``passphrase`` is not compared with it here:
+        call ``check_not_master_password`` before, as the CLI does.
+        """
         if passphrase is None:
-            passphrase = self.passphrase()
-        else:
-            check_key_passphrase(passphrase)
-        directory = Path(ssh_dir).expanduser() if ssh_dir else Path.home() / ".ssh"
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, 0o700)
-        path = directory / _part(key.repo, "key name")
-        pub_path = path.with_name(path.name + ".pub")
-        if path.exists() or pub_path.exists():
-            raise GkError(f"an ssh key already exists: {path}")
-        private = load_ssh_private_key(key.private.encode(), password=None).private_bytes(
-            Encoding.PEM, PrivateFormat.OpenSSH, BestAvailableEncryption(passphrase.encode()))
-        _write_private(path, private)
-        pub_path.write_text(f"{key.public} {comment or self.login}\n", encoding="utf-8")
-        os.chmod(pub_path, 0o644)
-        return path
+            return _export(key, self.passphrase(), ssh_dir, comment or self.login)
+        return self.write_key(key, passphrase, ssh_dir, comment=comment or self.login)
+
+    @staticmethod
+    def key_file_is_encrypted(path: str | Path) -> bool:
+        """Whether the OpenSSH private key at ``path`` has a passphrase. Refuses what is not one."""
+        data = _read_key_file(path)
+        try:
+            load_ssh_private_key(data, password=None)
+        except TypeError:
+            return True
+        except ValueError:
+            raise GkError(f"not an OpenSSH private key: {path}") from None
+        return False
+
+    @staticmethod
+    def read_key(path: str | Path, passphrase: str | None = None, *, role: str = "") -> SshKey:
+        """Read an existing key file, e.g. a level 1 key, so it can go into the GLYPH.
+
+        The key keeps its file name. The file itself is left as it is.
+        """
+        path = Path(path).expanduser()
+        data = _read_key_file(path)
+        try:
+            key = load_ssh_private_key(data, password=passphrase.encode() if passphrase else None)
+        except TypeError:
+            raise GkError(f"the key file has a passphrase: {path}") from None
+        except ValueError:
+            raise GkError(f"wrong passphrase, or not an OpenSSH private key: {path}") from None
+        pem = key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()).decode()
+        return SshKey(_part(path.name, "key name"), role, pem)
 
     # --- the agent (S4: nothing on disk) ----------------------------------------------
 
-    def load_into_agent(self, key: SshKey, *, lifetime: int | None = None) -> None:
-        """Pipe the key to ssh-agent through stdin. ``lifetime`` is ssh-add -t, in seconds."""
-        sock = self._env.get("SSH_AUTH_SOCK")
+    @staticmethod
+    def add_to_agent(key: SshKey, *, lifetime: int | None = None, env: Mapping[str, str] | None = None) -> None:
+        """Pipe the key to ssh-agent through stdin. ``lifetime`` is ssh-add -t, in seconds. Needs no identity."""
+        env = os.environ if env is None else env
+        sock = env.get("SSH_AUTH_SOCK")
         if not sock:
             raise GkError("no ssh-agent: run  eval \"$(ssh-agent -s)\"  first")
         if not shutil.which("ssh-add"):
@@ -336,6 +459,9 @@ class KeyGen:
                                 env={**os.environ, "SSH_AUTH_SOCK": sock}, check=False)
         if result.returncode != 0:
             raise GkError("ssh-add refused the key: " + result.stderr.decode(errors="replace").strip()[:200])
+
+    def load_into_agent(self, key: SshKey, *, lifetime: int | None = None) -> None:
+        self.add_to_agent(key, lifetime=lifetime, env=self._env)
 
     # --- the GLYPH (S1, S5) ------------------------------------------------------------
 

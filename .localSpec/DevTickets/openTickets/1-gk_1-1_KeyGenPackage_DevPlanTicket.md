@@ -91,17 +91,20 @@ the right default. It does **not**:
 file were stolen tomorrow, would the password hold?* If not, change the password,
 not the code.
 
-## Implementation status — 2026-11-05
+## Implementation status — 2026-11-27
 
-Implemented on `1-gk` as `gk 0.2.0`. `pixi run lint` and `pixi run test` pass (43 tests, Linux, Python 3.11).
+Implemented on `1-gk` as `gk 0.3.0` (0.2.0 on 2026-11-05; 0.3.0 adds the two levels, named
+options, `genkey make-universal`, and the ssh config written for you by `KeyGen.add_ssh_config`).
+`pixi run lint` and `pixi run test` pass (73 tests, Linux, Python 3.11).
+S9 now also refuses a key passphrase equal to the master password.
 Checked against atCGS's own code (`identity.derive`, `glyph.open_glyph`, `glyph.seal`): same IDSEED and UID for
 `tests/vectors.toml`, a GLYPH written by `gk` opens in atCGS, and one written by atCGS opens in `gk`.
 
 | WP | State |
 |---|---|
-| K1 decisions | D1 HKDF passphrase, D2 in Python, D3 no derive mode, D4 `gk` owns the derivation, D5 pip/pipx plus Pixi, D6 shim kept. D7 (classic `~/.ssh` result **and** `gk passphrase`) taken as the recommendation; not confirmed by the owner |
+| K1 decisions | D1 HKDF passphrase, D2 in Python, D3 no derive mode, D4 `gk` owns the derivation, D5 pip/pipx plus Pixi, D6 shim kept. D7 decided by the owner on 2026-11-27: two levels. Level 1, `genkey` alone, is ssh-keygen's result: a key passphrase typed by the user (8+ characters, S9), no master password, no GLYPH, so S1 does not apply to it. Level 2, `genkey --universal`, seals the key in the GLYPH (S1). `--derived-passphrase` keeps the HKDF passphrase and `gk passphrase`. Every CLI field also has a name (`--email`, `--platform`, `--host`, `--profile`, `--name`) |
 | K2–K8, K10 | Done |
-| K9 | README (83 lines), `CHANGELOG.md` done |
+| K9 | Minimal README, three tutorials in `TUTOS/`, `CHANGELOG.md` done |
 | K11 | `.github/workflows/ci.yml` written for Linux and macOS; **not run yet**. Windows is not claimed: the tests use POSIX modes and `pass_fds` |
 
 **Deviations from this ticket**
@@ -178,8 +181,10 @@ Key naming, the platform table (with the missing codeberg snippet and URL),
 the overwrite guard and permissions (700/600/644) carry over from `genkey.sh`.
 The `gk` command is a thin parser over the class and holds no logic.
 
-**UX contract.** `README.md` is at most 100 lines: install, one command,
-register the key, test it. The Git/SSH tutorial already lives in
+**UX contract.** `README.md` holds the minimum (owner, 2026-11-27): what genkey is, its two
+levels, the install and links. Every step and technicality is in a tutorial in `TUTOS/`:
+01 a key for this machine, 02 a key for every machine, 03 making an existing key universal
+(`genkey make-universal`). The README stays under 150 lines. The Git/SSH tutorial already lives in
 `docs/ssh-git-guide.md`.
 
 ## 4. Decisions — your call
@@ -244,7 +249,7 @@ keep the command `gk`.
 | **WP-K6** | WP-K4 | `src/gk/keygen.py` | The GLYPH as the primary store (S1, S5): seal, open, add, `gk load`, `gk export`. Needs only the `CGSG` layout from atCGS's README § 6 |
 | **WP-K7** | WP-K3 | `src/gk/cli.py` | Thin `gk` command; the secret comes from `getpass`, an env var or a file descriptor, never an argument; empty is an error; a key-file passphrase typed by a person is asked twice and refused below 8 characters (S9) |
 | **WP-K8** | WP-K4 to WP-K7 | `tests/` | In a temporary `$HOME` and a private ssh-agent, so the suite never touches the real one: naming, no overwrite, modes, key is encrypted, same vector gives the same UID, the S8 attacker cases, the secret is in no argv |
-| **WP-K9** | WP-K7 | `README.md`, `docs/`, `CHANGELOG.md` | README ≤ 100 lines, a "new machine" tutorial, a short compatibility note linking atCGS |
+| **WP-K9** | WP-K7 | `README.md`, `docs/`, `CHANGELOG.md` | README ≤ 150 lines, a "new machine" tutorial, a short compatibility note linking atCGS |
 | **WP-K10** | WP-K7, D6 | `genkey.sh` | The shim or its removal |
 | **WP-K11** | WP-K8 | `.github/workflows/` | CI on the three Pixi platforms |
 
@@ -265,7 +270,7 @@ keep the command `gk`.
 - The secret appears in no process argument list and no log.
 - `from gk import KeyGen` works in a clean environment, and every method in §3
   runs with no terminal.
-- `wc -l README.md` ≤ 100; `gk --version` prints a SemVer string; `pixi run lint`
+- `wc -l README.md` ≤ 150; `gk --version` prints a SemVer string; `pixi run lint`
   and `pixi run test` pass on the three platforms.
 
 ## 7. What is left to atCGS (not in this ticket)

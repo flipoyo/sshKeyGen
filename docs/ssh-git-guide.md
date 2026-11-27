@@ -5,17 +5,17 @@
 ## Abstract — read this first
 
 **What this document is.** A reference for using an SSH key with GitHub and
-GitLab once [genkey.sh](../genkey.sh) has made it.
+GitLab once `pixi run genkey` has made it (see [Tutorial 1](../TUTOS/01_key_for_this_machine.md)).
 
 **Why it exists.** It used to be the body of the README. It is reference
 material, not the quick start, so it lives here.
 
 **Who it is for.** Users who have a key and want to configure, debug or switch
-a repository to SSH. Start with the [README](../README.md) if you have no key yet.
+a repository to SSH. Start with [Tutorial 1](../TUTOS/01_key_for_this_machine.md) if you have no key yet.
 
 ```mermaid
 graph LR
-    R["README<br/>make a key"] --> G["this guide<br/>YOU ARE HERE<br/>register, configure, debug"]
+    R["TUTOS/01<br/>make a key"] --> G["this guide<br/>YOU ARE HERE<br/>register, configure, debug"]
 ```
 
 ---
@@ -27,7 +27,7 @@ graph LR
 Generate key:
 
 ```bash
-./genkey.sh
+pixi run genkey --email me@x.org --platform github --host laptop
 ```
 
 List keys:
@@ -103,6 +103,9 @@ Welcome to GitLab, @<user>!
 ---
 
 ## SSH config
+
+`pixi run genkey` writes this block for you. Edit it by hand only for an existing
+entry genkey left unchanged, or for a server it does not know.
 
 Create:
 

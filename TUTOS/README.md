@@ -1,0 +1,36 @@
+# Tutorials
+
+*Created: 2026-11-27*
+
+## Abstract — read this first
+
+**What this document is.** The index of genkey's three tutorials, from the simplest to the
+most advanced.
+
+**Why it exists.** The root [README.md](../README.md) only says what genkey is and how to
+install it. Every step and every detail lives here.
+
+**Who it is for.** Anyone who needs an ssh key for GitHub, GitLab or Codeberg. No prior
+knowledge of ssh is needed for Tutorial 1.
+
+**What you need to do with it.** Start with Tutorial 1. Go on to Tutorial 2 or 3 only when
+you want the same keys on several machines.
+
+```mermaid
+graph LR
+    README["README.md<br/>install"] --> T1["01<br/>a key for this machine"]
+    T1 --> T2["02<br/>a key for every machine"]
+    T1 --> T3["03<br/>make an existing key universal"]
+    T3 --> T2
+```
+
+---
+
+| Tutorial | You learn to | Secrets you type |
+| --- | --- | --- |
+| [1. A key for this machine](01_key_for_this_machine.md) | make an ssh key, register it, use it with Git | a key passphrase |
+| [2. A key for every machine](02_key_for_every_machine.md) | keep your keys in a GLYPH and use them anywhere | a master password and a key passphrase |
+| [3. Make an existing key universal](03_make_a_key_universal.md) | move a key you already have into your GLYPH | the same two |
+
+Every command is run from the `sshKeyGen` folder, as `pixi run genkey ...`. For ssh and Git
+themselves, from the agent to common failures, see [docs/ssh-git-guide.md](../docs/ssh-git-guide.md).

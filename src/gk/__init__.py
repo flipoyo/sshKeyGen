@@ -8,10 +8,11 @@ from gk.keygen import (
     SshKey,
     __version__,
     check_key_passphrase,
+    check_not_master_password,
     check_password,
     derive,
     key_name,
 )
 
 __all__ = ["GkError", "GlyphError", "KeyGen", "PolicyError", "SshKey", "__version__",
-           "check_key_passphrase", "check_password", "derive", "key_name"]
+           "check_key_passphrase", "check_not_master_password", "check_password", "derive", "key_name"]
