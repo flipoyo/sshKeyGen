@@ -1,6 +1,6 @@
 [workspace]
 name = "gk"
-version = "0.3.0"  # SemVer 2.0.0; must equal gk.__version__ and pyproject.toml
+version = "0.4.0"  # SemVer 2.0.0; must equal gk.__version__ and pyproject.toml
 # Same channels, platforms and Python as atCGS, so both observe one environment.
 channels = ["conda-forge"]
 platforms = ["linux-64", "win-64", "osx-arm64"]
@@ -9,7 +9,7 @@ platforms = ["linux-64", "win-64", "osx-arm64"]
 test = "python -m pytest tests"
 lint = "ruff check ."
 # The single CLI, as `pixi run cgitsync ...` in ComplexGitSync: every command goes through it.
-#   pixi run genkey --email me@x.org --platform github --host laptop
+#   pixi run genkey --email me@x.org --git-provider github --host laptop
 genkey = { cmd = "python -m gk", description = "make, load, export and list ssh keys (the gk package's CLI)" }
 
 [dependencies]

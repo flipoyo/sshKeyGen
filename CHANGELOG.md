@@ -3,6 +3,18 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
 
+## 0.4.0
+
+- `--platform` is replaced by two explicit fields: `--git-provider` (github, gitlab or codeberg)
+  and `--server` (any other ssh host, e.g. `htb1` or `localhost`), with `--user` for the login
+  there. Give one or neither, never both; `--platform` now says which one to use.
+  A `--server` named after a git provider (`github`, `github.com`) and a `--user` starting
+  with `-` are refused before any key is written.
+- A `--server` key is named `id_ed25519_<server>[_host][_profile]`, gets its own `Host` block in
+  `~/.ssh/config`, and genkey prints the `ssh-copy-id` command that installs it, then the test.
+  Export from the GLYPH writes a config for git providers only, as the key name does not carry the login.
+- The positional short form keeps its third field for a git provider, as `genkey.sh` had it.
+
 ## 0.3.0
 
 - One Pixi entry point, `pixi run genkey ...`, named after the old script and shaped like `pixi run cgitsync ...` in ComplexGitSync.

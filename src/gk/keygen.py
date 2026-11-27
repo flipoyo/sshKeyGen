@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "0.3.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "0.4.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -167,12 +167,42 @@ def _part(value: str, what: str) -> str:
     return value
 
 
-def key_name(platform: str = "", hostname: str = "", profile: str = "") -> str:
-    """id_ed25519[_platform][_hostname][_profile], as genkey.sh named it."""
+def check_server(server: str) -> str:
+    """A server is any ssh host (``htb1``, ``build.lab.org``, ``localhost``) but a git provider.
+
+    ``github``, ``github.com`` and ``github_x`` are refused: the first two need ``User git``,
+    and the last would name a key that ``platform_of`` reads as a github key.
+    """
+    name = server.lower()
+    for provider, (host, _) in PLATFORMS.items():
+        if name in (provider, host) or name.startswith(provider + "_"):
+            raise GkError(f"{server!r} is a git provider: use --git-provider {provider}")
+    if server.startswith((".", "-")):
+        raise GkError("a server name cannot start with '.' or '-'")
+    return _part(server, "server")
+
+
+def check_user(user: str) -> str:
+    """A login on a server. It cannot start with '-', so a printed ssh command never reads it as an option."""
+    if user.startswith("-"):
+        raise GkError("a user name cannot start with '-'")
+    return _part(user, "user")
+
+
+def key_name(platform: str = "", hostname: str = "", profile: str = "", server: str = "") -> str:
+    """id_ed25519[_platform|_server][_hostname][_profile], as genkey.sh named it.
+
+    ``platform`` is a git provider (github, gitlab, codeberg); ``server`` any other ssh host.
+    At most one of the two is given.
+    """
     platform = platform.lower()
+    if platform and server:
+        raise GkError("give a git provider or a server, not both")
     if platform and platform not in PLATFORMS:
-        raise GkError(f"unsupported platform {platform!r}; one of {', '.join(PLATFORMS)}")
-    parts = [platform, _part(hostname, "hostname"), _part(profile, "profile")]
+        raise GkError(f"unsupported git provider {platform!r}; one of {', '.join(PLATFORMS)}. "
+                      f"For any other ssh host, use --server {platform}")
+    target = platform or (check_server(server) if server else "")
+    parts = [target, _part(hostname, "hostname"), _part(profile, "profile")]
     return "_".join(["id_ed25519", *[p for p in parts if p]])
 
 
@@ -318,8 +348,8 @@ class KeyGen:
     # --- keys -------------------------------------------------------------------
 
     @staticmethod
-    def ssh_key(platform: str = "", hostname: str = "", profile: str = "") -> SshKey:
-        return SshKey.generate(key_name(platform, hostname, profile), profile)
+    def ssh_key(platform: str = "", hostname: str = "", profile: str = "", server: str = "") -> SshKey:
+        return SshKey.generate(key_name(platform, hostname, profile, server), profile)
 
     @staticmethod
     def register_url(platform: str) -> str | None:
@@ -330,15 +360,31 @@ class KeyGen:
         return f"ssh -T git@{PLATFORMS[platform.lower()][0]}" if platform else None
 
     @staticmethod
-    def ssh_config(platform: str, key_path: str | Path) -> str:
-        """The ``Host`` block for ``platform``. The key path is quoted, so a space cannot break ssh."""
+    def server_test_command(server: str, user: str = "") -> str:
+        return f"ssh {user + '@' if user else ''}{server}"
+
+    @staticmethod
+    def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "") -> str:
+        """The ``Host`` block for a git provider or a ``server``; with neither, an example to adapt.
+
+        The key path is quoted, so a space cannot break ssh. A server's block has a ``User``
+        line only when ``user`` is given: ssh uses your local login otherwise.
+        """
         if '"' in str(key_path):
             raise GkError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
-        host = PLATFORMS[platform.lower()][0] if platform else "myserver"
-        head = "" if platform else "# Generic SSH configuration example\n"
-        hostname = host if platform else "example.org"
-        user = "git" if platform else "myuser"
-        return (f"{head}Host {host}\n    HostName {hostname}\n    User {user}\n"
+        if platform and server:
+            raise GkError("give a git provider or a server, not both")
+        if user and not server:
+            raise GkError("--user goes with --server")
+        check_user(user)
+        if platform:
+            host, hostname, user_line, head = PLATFORMS[platform.lower()][0], PLATFORMS[platform.lower()][0], "git", ""
+        elif server:
+            host, hostname, user_line, head = check_server(server), server, user, ""
+        else:
+            host, hostname, user_line, head = "myserver", "example.org", "myuser", "# Generic SSH configuration example\n"
+        user_block = f"    User {user_line}\n" if user_line else ""
+        return (f"{head}Host {host}\n    HostName {hostname}\n{user_block}"
                 f"    IdentityFile \"{key_path}\"\n    IdentitiesOnly yes\n")
 
     @staticmethod
@@ -358,16 +404,17 @@ class KeyGen:
 
     @classmethod
     def add_ssh_config(cls, platform: str, key_path: str | Path,
-                       config_path: str | Path | None = None) -> tuple[Path, bool]:
-        """Add the platform's ``Host`` block to ``~/.ssh/config`` (mode 600), so ssh uses this key.
+                       config_path: str | Path | None = None, *, server: str = "", user: str = "") -> tuple[Path, bool]:
+        """Add the git provider's or the server's ``Host`` block to ``~/.ssh/config`` (mode 600).
 
         An existing ``Host`` entry for the same server is never changed: ssh obeys the first
         entry it finds, and rewriting a person's config could break what works. Returns the
         config path and whether the block was written.
         """
-        if not platform:
-            raise GkError("an ssh config block is written for github, gitlab or codeberg only")
-        host = PLATFORMS[platform.lower()][0]
+        if not platform and not server:
+            raise GkError("an ssh config block needs a git provider or a server")
+        block = cls.ssh_config(platform, key_path, server, user)  # checks every field before any write
+        host = PLATFORMS[platform.lower()][0] if platform else server
         path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if cls.ssh_config_has_host(existing, host):
@@ -376,13 +423,19 @@ class KeyGen:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a", encoding="utf-8") as handle:
-            handle.write(separator + cls.ssh_config(platform, key_path))
+            handle.write(separator + block)
         os.chmod(path, 0o600)
         return path, True
 
     @staticmethod
-    def registration_message(platform: str, public_line: str, public_path: str | Path = "KEY.pub") -> str:
+    def registration_message(platform: str, public_line: str, public_path: str | Path = "KEY.pub",
+                             server: str = "", user: str = "") -> str:
         """What to do with the public key: where to paste it, then how to test."""
+        if server:
+            target = KeyGen.server_test_command(server, user)[4:]
+            return (f"Your public key:\n\n{public_line}\n\n"
+                    f"Add it to ~/.ssh/authorized_keys on {server}, e.g. with  ssh-copy-id -i {public_path} {target}\n\n"
+                    f"Then test:  ssh {target}\n")
         if not platform:
             return (f"Your public key:\n\n{public_line}\n\n"
                     f"Add it to ~/.ssh/authorized_keys on the server, e.g. with  ssh-copy-id -i {public_path} USER@SERVER\n")

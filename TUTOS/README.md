@@ -10,7 +10,7 @@ most advanced.
 **Why it exists.** The root [README.md](../README.md) only says what genkey is and how to
 install it. Every step and every detail lives here.
 
-**Who it is for.** Anyone who needs an ssh key for GitHub, GitLab or Codeberg. No prior
+**Who it is for.** Anyone who needs an ssh key for GitHub, GitLab, Codeberg or another ssh server. No prior
 knowledge of ssh is needed for Tutorial 1.
 
 **What you need to do with it.** Start with Tutorial 1. Go on to Tutorial 2 or 3 only when
@@ -28,7 +28,7 @@ graph LR
 
 | Tutorial | You learn to | Secrets you type |
 | --- | --- | --- |
-| [1. A key for this machine](01_key_for_this_machine.md) | make an ssh key, register it, use it with Git | a key passphrase |
+| [1. A key for this machine](01_key_for_this_machine.md) | make an ssh key, register it, use it with Git or another ssh server | a key passphrase |
 | [2. A key for every machine](02_key_for_every_machine.md) | keep your keys in a GLYPH and use them anywhere | a master password and a key passphrase |
 | [3. Make an existing key universal](03_make_a_key_universal.md) | move a key you already have into your GLYPH | the same two |
 

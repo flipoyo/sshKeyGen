@@ -1,19 +1,23 @@
-# genkey v0.3.0
+# genkey v0.4.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
-genkey creates the ssh key you need to use Git with GitHub, GitLab or Codeberg.
+genkey creates the ssh key you need to use Git with GitHub, GitLab or Codeberg, or to log in to any ssh server.
 
 ```bash
 # 1. A key for this machine: asks for a key passphrase
-pixi run genkey --email you@example.org --platform github --host laptop
+pixi run genkey --email you@example.org --git-provider github --host laptop
 
 # 2. A key for every machine: also asks for a master password, and keeps the key in your GLYPH
-pixi run genkey --universal --email you@example.org --platform github --host laptop
+pixi run genkey --universal --email you@example.org --git-provider github --host laptop
+
+# For another ssh server, name it with --server instead of --git-provider
+pixi run genkey --email you@example.org --server myserver --user you --host laptop
 ```
 
-Put your e-mail, your platform (`github`, `gitlab` or `codeberg`) and a name for this machine.
-genkey writes the key and the ssh config, then prints the line to paste on the platform.
+Put your e-mail, where the key goes (`--git-provider github`, `gitlab` or `codeberg`, or
+`--server` and its name) and a name for this machine.
+genkey writes the key and the ssh config, then prints where the public key goes.
 A level 1 key can become universal later with `pixi run genkey make-universal`.
 
 ## Install, once per machine

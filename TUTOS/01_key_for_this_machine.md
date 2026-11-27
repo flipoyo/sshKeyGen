@@ -5,7 +5,8 @@
 ## Abstract — read this first
 
 **What this document is.** The first tutorial in [`TUTOS/`](README.md): make an ssh key
-on one machine, register it on GitHub, GitLab or Codeberg, and use it with Git.
+on one machine, register it on GitHub, GitLab or Codeberg, and use it with Git. The last
+section does the same for any other ssh server.
 
 **Why it exists.** This is what most people need, and it is all `ssh-keygen` would give you,
 with the file named, the passphrase checked and ssh set up for you.
@@ -31,15 +32,15 @@ graph LR
 From the `sshKeyGen` folder:
 
 ```bash
-pixi run genkey --email me@x.org --platform github --host laptop
+pixi run genkey --email me@x.org --git-provider github --host laptop
 ```
 
 | Field | What to put | Example |
 | --- | --- | --- |
 | `--email` | your e-mail (required). It is written in the public key | `me@x.org` |
-| `--platform` | `github`, `gitlab` or `codeberg`. Leave it out for another server | `github` |
+| `--git-provider` | `github`, `gitlab` or `codeberg`. For any other server, see [Another ssh server](#another-ssh-server) | `github` |
 | `--host` | a name for this machine, so each machine has its own key | `laptop` |
-| `--profile` | optional, to tell two accounts on one platform apart | `pro` |
+| `--profile` | optional, to tell two accounts on one provider apart | `pro` |
 
 genkey asks for a **key passphrase**, twice. It must have 8 characters or more, and it cannot
 be empty. It locks the key file: someone who copies the file cannot use it without it.
@@ -91,6 +92,32 @@ you trust `github.com`: answer `yes`.
 - **After a reboot**, ssh asks for the key passphrase at each `git push`. To type it once
   per session: `ssh-add ~/.ssh/id_ed25519_github_laptop`.
 - **Something fails?** See [docs/ssh-git-guide.md](../docs/ssh-git-guide.md), *Common failures*.
+
+## Another ssh server
+
+A key can open any machine you reach with ssh: a lab server, a cluster, a Raspberry Pi,
+even `localhost`. Name the server with `--server` instead of `--git-provider`:
+
+```bash
+pixi run genkey --email me@x.org --server htb1 --user me --host laptop
+```
+
+| Field | What to put | Example |
+| --- | --- | --- |
+| `--server` | the server's name or address, as you would type it after `ssh` | `htb1`, `build.lab.org` |
+| `--user` | optional, your login on the server. Left out, ssh uses your login on this machine | `me` |
+
+You give `--git-provider` or `--server`, never both. The key is `~/.ssh/id_ed25519_htb1_laptop`,
+and `~/.ssh/config` gets a `Host htb1` block for it. genkey ends with the command that installs
+the public key on the server, then the test:
+
+```bash
+ssh-copy-id -i ~/.ssh/id_ed25519_htb1_laptop.pub me@htb1    # asks your server password, once
+ssh me@htb1                                                 # now asks the key passphrase instead
+```
+
+If `htb1` is only a short name, change the `HostName` line of the `Host htb1` block in
+`~/.ssh/config` to the server's full address; `ssh htb1` keeps working.
 
 ## What next
 

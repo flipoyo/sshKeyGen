@@ -45,7 +45,7 @@ password points to a different GLYPH.
 ## Step 1. Make a universal key
 
 ```bash
-pixi run genkey --universal --email me@x.org --platform github --host laptop
+pixi run genkey --universal --email me@x.org --git-provider github --host laptop
 ```
 
 genkey asks for the master password twice, then the key passphrase twice. It writes the key
@@ -61,7 +61,7 @@ Install genkey there as the [README](../README.md) shows, and copy your GLYPH in
 `~/.cgs/.glyph/` (a USB stick, `scp`, your password manager's file storage). Then:
 
 **A machine you own.** Write a key back to `~/.ssh`, with a key passphrase you choose. genkey
-also writes the ssh config for the platform in the key's name. The key is already registered,
+also writes the ssh config for the git provider in the key's name. The key is already registered,
 so there is nothing to paste:
 
 ```bash
@@ -107,7 +107,7 @@ pixi run genkey load --email me@x.org --password-fd 3 3< secret-file
 
 | Command | Does |
 | --- | --- |
-| `genkey --email E [--platform P] [--host H] [--profile R]` | a key for this machine |
+| `genkey --email E [--git-provider P \| --server S [--user U]] [--host H] [--profile R]` | a key for this machine |
 | `genkey --universal --email E ...` | the same, plus a copy in the GLYPH |
 | `genkey make-universal --email E --name N` | move an existing key into the GLYPH ([Tutorial 3](03_make_a_key_universal.md)) |
 | `genkey list --email E` | list the GLYPH's keys |

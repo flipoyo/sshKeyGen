@@ -27,7 +27,7 @@ graph LR
 Generate key:
 
 ```bash
-pixi run genkey --email me@x.org --platform github --host laptop
+pixi run genkey --email me@x.org --git-provider github --host laptop
 ```
 
 List keys:
