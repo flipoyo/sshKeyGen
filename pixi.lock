@@ -381,8 +381,8 @@ packages:
   timestamp: 1763918099466
 - pypi: ./
   name: gk
-  version: 0.4.1
-  sha256: a059feae707919438f00ce284b7aa5c739af521d8225f260ac5d21bed8b916c0
+  version: 0.4.2
+  sha256: 6438408fa308a639170ef245d700300aee6247e8d60ede3cede970afb603c0cd
   requires_dist:
   - cryptography>=44
   - bcrypt>=4

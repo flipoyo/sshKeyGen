@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "0.4.1"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "0.4.2"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -77,6 +77,13 @@ PLATFORMS: Mapping[str, tuple[str, str]] = {
     "github": ("github.com", "https://github.com/settings/keys"),
     "gitlab": ("gitlab.com", "https://gitlab.com/-/user_settings/ssh_keys"),
     "codeberg": ("codeberg.org", "https://codeberg.org/user/settings/keys"),
+}
+
+# Where a repository's deploy keys are added: a key that opens ONE repository, read-only.
+DEPLOY_URLS: Mapping[str, str] = {
+    "github": "https://github.com/{repo}/settings/keys",
+    "gitlab": "https://gitlab.com/{repo}/-/settings/repository",
+    "codeberg": "https://codeberg.org/{repo}/settings/keys",
 }
 
 # Entries of 16 characters or more from public breach lists. Length is the real
@@ -180,6 +187,27 @@ def check_server(server: str) -> str:
     if server.startswith((".", "-")):
         raise GkError("a server name cannot start with '.' or '-'")
     return _part(server, "server")
+
+
+def check_repo(repo: str) -> str:
+    """A repository as OWNER/NAME (``flipoyo/adminSys``), for a deploy key."""
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise GkError(f"a deploy key names its repository as OWNER/NAME, e.g. flipoyo/adminSys: {repo!r}")
+    for part in parts:
+        if part.startswith((".", "-")):
+            raise GkError("a repository owner or name cannot start with '.' or '-'")
+        _part(part, "repository")
+    return repo
+
+
+def deploy_host(platform: str, repo: str) -> str:
+    """The ssh alias of a deploy key: ``github-adminsys`` for github and flipoyo/adminSys.
+
+    Each deploy key opens one repository, so each needs its own ``Host`` name: two deploy
+    keys behind one ``Host github.com`` would make ssh offer the wrong one.
+    """
+    return f"{platform.lower()}-{check_repo(repo).split('/')[1].lower()}"
 
 
 def check_user(user: str) -> str:
@@ -364,7 +392,7 @@ class KeyGen:
         return f"ssh {user + '@' if user else ''}{server}"
 
     @staticmethod
-    def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "") -> str:
+    def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "", repo: str = "") -> str:
         """The ``Host`` block for a git provider or a ``server``; with neither, an example to adapt.
 
         The key path is quoted, so a space cannot break ssh. A server's block has a ``User``
@@ -376,8 +404,12 @@ class KeyGen:
             raise GkError("give a git provider or a server, not both")
         if user and not server:
             raise GkError("--user goes with --server")
+        if repo and not platform:
+            raise GkError("--deploy-key goes with --git-provider")
         check_user(user)
-        if platform:
+        if platform and repo:
+            host, hostname, user_line, head = deploy_host(platform, repo), PLATFORMS[platform.lower()][0], "git", ""
+        elif platform:
             host, hostname, user_line, head = PLATFORMS[platform.lower()][0], PLATFORMS[platform.lower()][0], "git", ""
         elif server:
             host, hostname, user_line, head = check_server(server), server, user, ""
@@ -386,6 +418,13 @@ class KeyGen:
         user_block = f"    User {user_line}\n" if user_line else ""
         return (f"{head}Host {host}\n    HostName {hostname}\n{user_block}"
                 f"    IdentityFile \"{key_path}\"\n    IdentitiesOnly yes\n")
+
+    @staticmethod
+    def config_host(platform: str, server: str = "", repo: str = "") -> str:
+        """The ``Host`` name genkey writes: the deploy alias, the provider's host, or the server."""
+        if platform and repo:
+            return deploy_host(platform, repo)
+        return PLATFORMS[platform.lower()][0] if platform else server
 
     @staticmethod
     def platform_of(name: str) -> str:
@@ -404,7 +443,8 @@ class KeyGen:
 
     @classmethod
     def add_ssh_config(cls, platform: str, key_path: str | Path,
-                       config_path: str | Path | None = None, *, server: str = "", user: str = "") -> tuple[Path, bool]:
+                       config_path: str | Path | None = None, *, server: str = "", user: str = "",
+                       repo: str = "") -> tuple[Path, bool]:
         """Add the git provider's or the server's ``Host`` block to ``~/.ssh/config`` (mode 600).
 
         An existing ``Host`` entry for the same server is never changed: ssh obeys the first
@@ -413,8 +453,8 @@ class KeyGen:
         """
         if not platform and not server:
             raise GkError("an ssh config block needs a git provider or a server")
-        block = cls.ssh_config(platform, key_path, server, user)  # checks every field before any write
-        host = PLATFORMS[platform.lower()][0] if platform else server
+        block = cls.ssh_config(platform, key_path, server, user, repo)  # checks every field before any write
+        host = cls.config_host(platform, server, repo)
         path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if cls.ssh_config_has_host(existing, host):
@@ -429,8 +469,16 @@ class KeyGen:
 
     @staticmethod
     def registration_message(platform: str, public_line: str, public_path: str | Path = "KEY.pub",
-                             server: str = "", user: str = "") -> str:
+                             server: str = "", user: str = "", repo: str = "") -> str:
         """What to do with the public key: where to paste it, then how to test."""
+        if platform and repo:
+            alias = deploy_host(platform, repo)
+            url = DEPLOY_URLS[platform.lower()].format(repo=repo)
+            return (f"Add this line as a READ-ONLY deploy key of {repo} at {url}\n"
+                    f"(not in your account keys: this key must open {repo} only):\n\n{public_line}\n\n"
+                    f"Then test:  ssh -T git@{alias}\n"
+                    f"and clone:  git clone git@{alias}:{repo}.git\n"
+                    f"(an existing clone: git remote set-url origin git@{alias}:{repo}.git)\n")
         if server:
             target = KeyGen.server_test_command(server, user)[4:]
             return (f"Your public key:\n\n{public_line}\n\n"

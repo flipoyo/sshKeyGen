@@ -4,6 +4,8 @@ No logic lives here (ticket, section 3). Every field has a name:
 
     genkey --email me@x.org --git-provider github --host laptop    level 1: a key for this machine, as ssh-keygen makes
     genkey --email me@x.org --server htb1 [--user me] --host laptop  the same, for any ssh server
+    genkey --email me@x.org --git-provider github --deploy-key OWNER/REPO --host htb1
+                                                               on a server: a read-only key for one repository
     genkey --universal --email me@x.org ...                    level 2: also in your GLYPH, for every machine
     genkey make-universal --email me@x.org --name NAME         move a level 1 key of ~/.ssh into the GLYPH
     genkey load --email me@x.org [--name NAME]                 put GLYPH keys in the agent, nothing on disk
@@ -42,6 +44,7 @@ from gk.keygen import (
     __version__,
     check_key_passphrase,
     check_not_master_password,
+    check_repo,
     check_user,
 )
 
@@ -115,6 +118,9 @@ def _parser() -> argparse.ArgumentParser:
                         help="any other ssh server, by its name or address, e.g. htb1, build.lab.org, localhost")
     c.add_argument("--platform", dest="old_platform", help=argparse.SUPPRESS)  # replaced in 0.4.0, see _parse
     c.add_argument("--user", default="", metavar="LOGIN", help="your login on --server (default: ssh uses your local one)")
+    c.add_argument("--deploy-key", default="", metavar="OWNER/REPO",
+                   help="with --git-provider: a read-only key for this one repository (for a server), "
+                        "with its own Host alias, e.g. flipoyo/adminSys -> github-adminsys")
     field(c, "host", "a name for this machine, e.g. laptop", "--hostname")
     field(c, "profile", "an extra name part, e.g. pro")
     c.add_argument("--universal", action="store_true",
@@ -169,8 +175,14 @@ def _parse(argv: list[str]) -> argparse.Namespace:
             parser.error("give --git-provider or --server, not both")
         if args.user and not args.server:
             parser.error("--user goes with --server")
+        if args.deploy_key and not args.git_provider:
+            parser.error("--deploy-key goes with --git-provider")
         try:
             check_user(args.user)  # before any key is written, as --server is
+            if args.deploy_key:
+                check_repo(args.deploy_key)
+                # the key name says which repository it opens: id_ed25519_github_htb1_adminsys
+                args.profile = args.profile or args.deploy_key.split("/")[1].lower()
         except GkError as error:
             parser.error(str(error))
     if args.command in {"load", "export", "make-universal"}:
@@ -200,7 +212,7 @@ def _create(args: argparse.Namespace) -> int:
         KeyGen.add_to_agent(key)
         print("agent   : loaded")
     if path and (args.git_provider or args.server) and not args.no_config:
-        _config(args.git_provider, path, ssh_dir, args.server, args.user)
+        _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key)
     elif path and not (args.git_provider or args.server):
         try:
             print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
@@ -214,18 +226,19 @@ def _create(args: argparse.Namespace) -> int:
         print("This key is for this machine only. For a key on every machine: pixi run genkey --universal ...")
     sys.stdout.flush()
     message = KeyGen.registration_message(args.git_provider, public_line, public_path or "KEY.pub",
-                                          args.server, args.user)
+                                          args.server, args.user, args.deploy_key)
     print("\n" + message, file=sys.stderr)  # the next step, last
     return 0
 
 
-def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "") -> None:
+def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "") -> None:
     try:
-        config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user)
+        config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user,
+                                                repo=repo)
     except GkError as error:  # the key is already written: say why the config is not, and carry on
         print(f"config  : not written: {error}")
         return
-    host = server or KeyGen.test_command(platform).split("@")[1]
+    host = KeyGen.config_host(platform, server, repo)
     if written:
         print(f"config  : {config} now sends {host} to this key")
     else:

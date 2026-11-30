@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gk"
-version = "0.4.1"  # SemVer 2.0.0; must equal gk.__version__ and pixi.toml
+version = "0.4.2"  # SemVer 2.0.0; must equal gk.__version__ and pixi.toml
 description = "ssh keys from one login and one password, compatible with atCGS"
 readme = "README.md"
 license = { text = "MIT" }

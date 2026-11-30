@@ -3,6 +3,16 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
 
+## 0.4.2
+
+- `--deploy-key OWNER/REPO` (with `--git-provider`): a key for a **server** that opens one
+  repository, read-only. It is named `id_ed25519_<provider>_<host>_<repo>`, gets its own
+  `Host <provider>-<repo>` alias in `~/.ssh/config` (each deploy key needs its own), and genkey
+  prints the repository's deploy-key page instead of the account's, then the test and the
+  `git clone` through the alias. A malformed repository is refused before any key is written.
+- New [TUTOS/04_deploy_key_on_a_server.md](TUTOS/04_deploy_key_on_a_server.md): account key or
+  deploy key, the three steps, and how to move a server key out of your account.
+
 ## 0.4.1
 
 - The `ssh-copy-id` command that genkey prints (and the tutorial shows) now has

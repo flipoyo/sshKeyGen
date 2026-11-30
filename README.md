@@ -1,4 +1,4 @@
-# genkey v0.4.0
+# genkey v0.4.2
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -13,6 +13,9 @@ pixi run genkey --universal --email you@example.org --git-provider github --host
 
 # For another ssh server, name it with --server instead of --git-provider
 pixi run genkey --email you@example.org --server myserver --user you --host laptop
+
+# On a server, for one private repository: a read-only deploy key (TUTOS/04)
+pixi run genkey --email you@example.org --git-provider github --deploy-key OWNER/REPO --host myserver
 ```
 
 Put your e-mail, where the key goes (`--git-provider github`, `gitlab` or `codeberg`, or

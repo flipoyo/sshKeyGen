@@ -604,3 +604,51 @@ def test_version_is_single_sourced():
     pixi = tomllib.loads((ROOT / "pixi.toml").read_text())["workspace"]["version"]
     assert gk.__version__ == py == pixi
     assert re.fullmatch(r"\d+\.\d+\.\d+", gk.__version__)
+
+
+# --- deploy keys (0.4.2): a server's key opens one repository, read-only ---------------
+
+def test_deploy_key_has_its_own_host_alias():
+    block = KeyGen.ssh_config("github", "/k", repo="flipoyo/adminSys")
+    assert block.startswith("Host github-adminsys\n    HostName github.com\n    User git\n")
+    assert KeyGen.config_host("github", repo="flipoyo/adminSys") == "github-adminsys"
+
+
+@pytest.mark.parametrize("repo", ["adminSys", "a/b/c", "/x", "-o/x", "flipoyo/.x", "a b/c"])
+def test_deploy_key_refuses_a_malformed_repository(repo):
+    with pytest.raises(GkError):
+        KeyGen.ssh_config("github", "/k", repo=repo)
+
+
+def test_deploy_key_needs_a_git_provider():
+    with pytest.raises(GkError):
+        KeyGen.ssh_config("", "/k", server="htb1", repo="flipoyo/adminSys")
+
+
+def test_deploy_key_message_points_to_the_repository_not_the_account():
+    message = KeyGen.registration_message("github", "ssh-ed25519 AAA me", "k.pub", repo="flipoyo/adminSys")
+    assert "https://github.com/flipoyo/adminSys/settings/keys" in message
+    assert "github.com/settings/keys" not in message
+    assert "ssh -T git@github-adminsys" in message
+    assert "git clone git@github-adminsys:flipoyo/adminSys.git" in message
+
+
+def test_create_a_deploy_key_names_it_after_the_repository(cli_env, isolated):
+    result = run_cli(["--email", "me@x.org", "--git-provider", "github", "--deploy-key", "flipoyo/adminSys",
+                      "--host", "htb1", "--no-agent"], cli_env, KEY_PASSPHRASE)
+    assert result.returncode == 0, result.stderr
+    ssh = isolated / ".ssh"
+    key = ssh / "id_ed25519_github_htb1_adminsys"
+    assert key_opens_with(key, KEY_PASSPHRASE)
+    assert (ssh / "config").read_text() == KeyGen.ssh_config("github", key, repo="flipoyo/adminSys")
+    assert "deploy key of flipoyo/adminSys" in result.stderr
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--server", "htb1", "--deploy-key", "flipoyo/adminSys"], "--deploy-key goes with --git-provider"),
+    (["--git-provider", "github", "--deploy-key", "adminSys"], "OWNER/NAME"),
+])
+def test_create_refuses_a_bad_deploy_key_before_any_key_is_written(cli_env, isolated, argv, message):
+    result = run_cli(["--email", "me@x.org", "--host", "htb1", "--no-agent", *argv], cli_env, KEY_PASSPHRASE)
+    assert result.returncode != 0 and message in result.stderr
+    assert not (isolated / ".ssh").exists() or not any((isolated / ".ssh").glob("id_*"))

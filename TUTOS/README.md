@@ -4,7 +4,7 @@
 
 ## Abstract — read this first
 
-**What this document is.** The index of genkey's three tutorials, from the simplest to the
+**What this document is.** The index of genkey's four tutorials, from the simplest to the
 most advanced.
 
 **Why it exists.** The root [README.md](../README.md) only says what genkey is and how to
@@ -14,7 +14,8 @@ install it. Every step and every detail lives here.
 knowledge of ssh is needed for Tutorial 1.
 
 **What you need to do with it.** Start with Tutorial 1. Go on to Tutorial 2 or 3 only when
-you want the same keys on several machines.
+you want the same keys on several machines, and to Tutorial 4 when a **server** must
+clone a private repository.
 
 ```mermaid
 graph LR
@@ -22,6 +23,7 @@ graph LR
     T1 --> T2["02<br/>a key for every machine"]
     T1 --> T3["03<br/>make an existing key universal"]
     T3 --> T2
+    T1 --> T4["04<br/>a deploy key on a server"]
 ```
 
 ---
@@ -31,6 +33,7 @@ graph LR
 | [1. A key for this machine](01_key_for_this_machine.md) | make an ssh key, register it, use it with Git or another ssh server | a key passphrase |
 | [2. A key for every machine](02_key_for_every_machine.md) | keep your keys in a GLYPH and use them anywhere | a master password and a key passphrase |
 | [3. Make an existing key universal](03_make_a_key_universal.md) | move a key you already have into your GLYPH | the same two |
+| [4. A deploy key on a server](04_deploy_key_on_a_server.md) | let a server read one private repository, and nothing else | a key passphrase |
 
 Every command is run from the `sshKeyGen` folder, as `pixi run genkey ...`. For ssh and Git
 themselves, from the agent to common failures, see [docs/ssh-git-guide.md](../docs/ssh-git-guide.md).
