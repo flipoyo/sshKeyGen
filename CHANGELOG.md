@@ -3,6 +3,12 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
 
+## 0.4.1
+
+- The `ssh-copy-id` command that genkey prints (and the tutorial shows) now has
+  `-o PubkeyAuthentication=no`, so the password step does not fail with
+  `Too many authentication failures` when the agent holds several keys.
+
 ## 0.4.0
 
 - `--platform` is replaced by two explicit fields: `--git-provider` (github, gitlab or codeberg)

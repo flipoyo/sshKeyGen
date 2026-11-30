@@ -112,7 +112,7 @@ and `~/.ssh/config` gets a `Host htb1` block for it. genkey ends with the comman
 the public key on the server, then the test:
 
 ```bash
-ssh-copy-id -i ~/.ssh/id_ed25519_htb1_laptop.pub me@htb1    # asks your server password, once
+ssh-copy-id -o PubkeyAuthentication=no -i ~/.ssh/id_ed25519_htb1_laptop.pub me@htb1    # asks your server password, once
 ssh me@htb1                                                 # now asks the key passphrase instead
 ```
 

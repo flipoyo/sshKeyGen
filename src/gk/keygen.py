@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "0.4.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "0.4.1"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -434,11 +434,11 @@ class KeyGen:
         if server:
             target = KeyGen.server_test_command(server, user)[4:]
             return (f"Your public key:\n\n{public_line}\n\n"
-                    f"Add it to ~/.ssh/authorized_keys on {server}, e.g. with  ssh-copy-id -i {public_path} {target}\n\n"
+                    f"Add it to ~/.ssh/authorized_keys on {server}, e.g. with  ssh-copy-id -o PubkeyAuthentication=no -i {public_path} {target}\n\n"
                     f"Then test:  ssh {target}\n")
         if not platform:
             return (f"Your public key:\n\n{public_line}\n\n"
-                    f"Add it to ~/.ssh/authorized_keys on the server, e.g. with  ssh-copy-id -i {public_path} USER@SERVER\n")
+                    f"Add it to ~/.ssh/authorized_keys on the server, e.g. with  ssh-copy-id -o PubkeyAuthentication=no -i {public_path} USER@SERVER\n")
         return (f"Copy this line and paste it at {PLATFORMS[platform.lower()][1]} (\"New SSH key\"):\n\n"
                 f"{public_line}\n\nThen test:  {KeyGen.test_command(platform)}\n")
 

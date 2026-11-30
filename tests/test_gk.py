@@ -374,7 +374,7 @@ def test_create_for_a_server_writes_its_config_and_says_how_to_install_the_key(c
     ssh = isolated / ".ssh"
     assert key_opens_with(ssh / "id_ed25519_htb1_zagros", KEY_PASSPHRASE)
     assert (ssh / "config").read_text() == KeyGen.ssh_config("", ssh / "id_ed25519_htb1_zagros", "htb1", "me")
-    assert "ssh-copy-id -i" in result.stderr and "me@htb1" in result.stderr and "Then test:  ssh me@htb1" in result.stderr
+    assert "ssh-copy-id -o PubkeyAuthentication=no -i" in result.stderr and "me@htb1" in result.stderr and "Then test:  ssh me@htb1" in result.stderr
 
 
 @pytest.mark.parametrize("argv, message", [
