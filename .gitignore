@@ -225,3 +225,17 @@ __pycache__/
 .ruff_cache/
 .pixi/
 dist/
+
+# ComplexGitSync Operating Space (.config/keygen-dev-beta.cgs): cgitsync's own state and
+# the mounts, so a bootstrapped root stays clean
+.cgitsync/
+sshKeyGen.lgr
+.cgitsync/.memory
+ComplexGitSync
+.omniscience
+.agent/.distant/dev-sync
+.agent/.distant/documentation
+.agent/.distant/ticket
+.agent/.local/.claude
+.agent/.local/.dev
+.agent/.local/.localSpec

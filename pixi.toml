@@ -23,3 +23,19 @@ bcrypt = ">=4"
 
 [pypi-dependencies]
 gk = { path = ".", editable = true }
+
+# ComplexGitSync on the HydrologicalTwin line (HT-BETA), as adminSys, cawaqs and HTAS pin
+# it: `pixi run cgitsync bootstrap .config/keygen-dev-beta.cgs` builds the development
+# Operating Space of sshKeyGen. A separate environment, so genkey's own (default) stays as
+# small as a user needs. It inherits the default python (3.11). pixi.lock pins the commit;
+# `pixi update -e cgs complexgitsync` moves it to the tip of HT-BETA.
+[feature.cgs.pypi-dependencies]
+complexgitsync = { git = "https://github.com/flipoyo/ComplexGitSync.git", branch = "HT-BETA" }
+
+# A task, not only the package's entry point: it exists in the cgs environment alone, so
+# plain `pixi run cgitsync <command>` selects it, without `-e cgs`.
+[feature.cgs.tasks]
+cgitsync = "cgitsync"
+
+[environments]
+cgs = ["cgs"]
