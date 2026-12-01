@@ -1,7 +1,37 @@
 # Changelog
 
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
-`pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
+`pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
+
+## 1.0.0
+
+This release **breaks** names and the place of the UniversalKey file, not its bytes. What to change:
+
+- The package and distribution `gk` are now **`sshKeyGen`**: write `from sshKeyGen import KeyGen`
+  instead of `from gk import KeyGen`.
+- The installed command `gk` is now **`genkey`** (`genkey --version` prints `genkey 1.0.0`).
+  `pixi run genkey` and `./genkey.sh` are unchanged.
+- `GkError` is now `KeyGenError`.
+- The GLYPH is now called the **UniversalKey**, in the commands' help, the messages and the API:
+  `GlyphError` is `UniversalKeyError`, the `KeyGen.glyph_*` methods are `universal_*`
+  (`universal_add`, `universal_keys`, `universal_open`, `universal_seal`, `universal_path`,
+  `universal_seal_key`), and `GLYPH_BYTES`, `GLYPH_VERSION`, `GLYPH_INFO` and `GLYPHS_ENV` are `UNIVERSAL_KEY_BYTES`,
+  `UNIVERSAL_KEY_VERSION`, `UNIVERSAL_KEY_INFO` and `UNIVERSAL_KEY_DIR_ENV`.
+- The hidden `--glyph` option is gone: use `--universal`.
+- `GK_ALLOW_TEST_PROFILE` is now `SSHKEYGEN_ALLOW_TEST_PROFILE`.
+- The UniversalKey file is now `~/.cgs/.ukey/<uid>.ukey` (ukey: universal key), and its folder
+  is set with `ATCGS_UKEYS` instead of `ATCGS_GLYPHS`. genkey no longer looks in `~/.cgs/.glyph/`.
+  Move an existing file once, its content is unchanged:
+  `mkdir -m 700 -p ~/.cgs/.ukey && mv ~/.cgs/.glyph/<uid>.glyph ~/.cgs/.ukey/<uid>.ukey`.
+  atCGS reads the new place once it is renamed on its side too.
+
+What does not change, and what is added:
+
+- The bytes do not change: an existing key file, and a UniversalKey file once moved, open as before.
+  Tests now prove it with files written by genkey 0.4.3 and by atCGS.
+- A UniversalKey now grows as atCGS's does: 8 KB, then four times larger per level, up to 2 MiB
+  (about 4 500 keys). genkey opens a file of any level and never shrinks one. Before, it refused
+  any file larger than 8 KB and stopped at about fifteen keys.
 
 ## 0.4.3
 

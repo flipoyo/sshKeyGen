@@ -1,4 +1,4 @@
-# genkey v0.4.3
+# genkey v1.0.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -8,7 +8,7 @@ genkey creates the ssh key you need to use Git with GitHub, GitLab or Codeberg, 
 # 1. A key for this machine: asks for a key passphrase
 pixi run genkey --email you@example.org --git-provider github --host laptop
 
-# 2. A key for every machine: also asks for a master password, and keeps the key in your GLYPH
+# 2. A key for every machine: also asks for a master password, and keeps the key in your UniversalKey
 pixi run genkey --universal --email you@example.org --git-provider github --host laptop
 
 # For another ssh server, name it with --server instead of --git-provider
@@ -39,18 +39,19 @@ cd sshKeyGen
 Every step is in [TUTOS/](TUTOS/README.md). Start with the first one.
 
 1. [A key for this machine](TUTOS/01_key_for_this_machine.md): make, register and test a key.
-2. [A key for every machine](TUTOS/02_key_for_every_machine.md): the master password and the GLYPH.
-3. [Make an existing key universal](TUTOS/03_make_a_key_universal.md): move a key into the GLYPH.
+2. [A key for every machine](TUTOS/02_key_for_every_machine.md): the master password and the UniversalKey.
+3. [Make an existing key universal](TUTOS/03_make_a_key_universal.md): move a key into the UniversalKey.
+4. [A deploy key on a server](TUTOS/04_deploy_key_on_a_server.md): a read-only key for one repository.
 
 For ssh and Git themselves, see [docs/ssh-git-guide.md](docs/ssh-git-guide.md).
 
 ## How it is built
 
-genkey is the Python package `gk`, built around one class, `KeyGen`, which holds all the logic.
+genkey is the command of the Python package `sshKeyGen`, built around one class, `KeyGen`, which holds all the logic.
 The command line is a thin layer over it, with a single Pixi entry point, `pixi run genkey`,
-as `pixi run cgitsync` is for ComplexGitSync. [atCGS](https://github.com/flipoyo/atCGS) uses
-the class and opens the same GLYPH. Design and security rules are in the
-[ticket](.localSpec/DevTickets/openTickets/1-gk_1-1_KeyGenPackage_DevPlanTicket.md).
+as `pixi run cgitsync` is for ComplexGitSync. [atCGS](https://github.com/flipoyo/atCGS) derives
+the same identity and opens the same UniversalKey file. The design and its security rules come from
+[issue #1](https://github.com/flipoyo/sshKeyGen/issues/1).
 
 ## Authorship
 

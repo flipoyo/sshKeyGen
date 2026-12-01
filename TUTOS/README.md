@@ -31,8 +31,8 @@ graph LR
 | Tutorial | You learn to | Secrets you type |
 | --- | --- | --- |
 | [1. A key for this machine](01_key_for_this_machine.md) | make an ssh key, register it, use it with Git or another ssh server | a key passphrase |
-| [2. A key for every machine](02_key_for_every_machine.md) | keep your keys in a GLYPH and use them anywhere | a master password and a key passphrase |
-| [3. Make an existing key universal](03_make_a_key_universal.md) | move a key you already have into your GLYPH | the same two |
+| [2. A key for every machine](02_key_for_every_machine.md) | keep your keys in a UniversalKey and use them anywhere | a master password and a key passphrase |
+| [3. Make an existing key universal](03_make_a_key_universal.md) | move a key you already have into your UniversalKey | the same two |
 | [4. A deploy key on a server](04_deploy_key_on_a_server.md) | let a server read one private repository, and nothing else | a key passphrase |
 
 Every command is run from the `sshKeyGen` folder, as `pixi run genkey ...`. For ssh and Git

@@ -1,4 +1,4 @@
-"""gk: one class that makes a user's ssh keys on any machine, and that atCGS can use.
+"""sshKeyGen: one class that makes a user's ssh keys on any machine, and that atCGS can use.
 
 One login and one password give the same identity everywhere. The derivation is
 atCGS's, byte for byte (ticket rule C1): same salt, same Argon2id costs, same
@@ -7,8 +7,8 @@ NFC normalisation. Everything else is HKDF of that seed under a named purpose
 
 Where the secrets live (ticket, "Security reminder"):
 
-* The GLYPH is the source of truth for private keys (S1). It is atCGS's file
-  format, so atCGS opens what gk writes and the reverse.
+* The UniversalKey is the source of truth for private keys (S1). It keeps atCGS's file
+  layout, so atCGS opens what sshKeyGen writes and the reverse.
 * ``~/.ssh/<key>`` is an export, encrypted. Nothing leaves this module in an
   argument list, a log line or an exception text (S6).
 * Python cannot promise that a secret is wiped from memory. The seed is kept in
@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "0.4.3"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "1.0.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -54,23 +54,31 @@ KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
     "test": (8 * 1024, 1, 1),
 }
 PROFILE_ENV = "ATCGS_KDF_PROFILE"
-ALLOW_TEST_ENV = "GK_ALLOW_TEST_PROFILE"
+ALLOW_TEST_ENV = "SSHKEYGEN_ALLOW_TEST_PROFILE"
 SALT_PREFIX = "atCGS/id/v1/"
-GLYPH_INFO = b"atCGS/glyph/v1"
-GLYPHS_ENV = "ATCGS_GLYPHS"
+# The UniversalKey (ukey) file: ~/.cgs/.ukey/<uid>.ukey, or $ATCGS_UKEYS/<uid>.ukey.
+UNIVERSAL_KEY_DIR_ENV = "ATCGS_UKEYS"
+UNIVERSAL_KEY_DIR = Path(".cgs") / ".ukey"  # under $HOME
+UNIVERSAL_KEY_SUFFIX = ".ukey"
+# Bytes inside the file, frozen: atCGS's layout. Changing them makes every existing ukey
+# unreadable, so a new value is a new version (v2), with the old one still read.
+UNIVERSAL_KEY_INFO = b"atCGS/glyph/v1"
 
-# --- gk's own purposes (C3) ---
+# --- sshKeyGen's own purposes (C3). The "gk/" prefix is frozen: it is part of every derived
+# passphrase, so renaming it would make every exported key file unreadable. ---
 PASSPHRASE_INFO = b"gk/passphrase/v1"
 
-# --- GLYPH layout (atCGS README section 6) ---
-GLYPH_BYTES = 8192
-MAGIC, GLYPH_VERSION = b"CGSG", 1
+# --- UniversalKey layout, atCGS's (atcgs/glyph.py): the file's length names its level ---
+UNIVERSAL_KEY_BYTES = 8192  # level 0
+UNIVERSAL_KEY_GROWTH = 4  # each level holds 4 times as many bytes as the one before
+UNIVERSAL_KEY_MAX_LEVEL = 4  # 2 MiB, about 4 500 keys
+MAGIC, UNIVERSAL_KEY_VERSION = b"CGSG", 1
 NONCE, TAG = 12, 16
 HEADER = len(MAGIC) + 1 + NONCE
-PLAINTEXT = GLYPH_BYTES - HEADER - TAG
+PLAINTEXT = UNIVERSAL_KEY_BYTES - HEADER - TAG  # level 0
 _LENGTH = struct.Struct(">I")
 
-MIN_PASSWORD = 16  # S3: the GLYPH master password
+MIN_PASSWORD = 16  # S3: the UniversalKey master password
 MIN_KEY_PASSPHRASE = 8  # S9: a passphrase a person types for a key file
 
 PLATFORMS: Mapping[str, tuple[str, str]] = {
@@ -98,28 +106,28 @@ _NAME_PART = re.compile(r"^[A-Za-z0-9._-]*$")
 _HOST_LINE = re.compile(r"^\s*host\s*(?:=\s*|\s)(.+)$", re.IGNORECASE)
 
 
-class GkError(ValueError):
-    """Something gk refuses to do. The message never contains a secret."""
+class KeyGenError(ValueError):
+    """Something sshKeyGen refuses to do. The message never contains a secret."""
 
 
-class PolicyError(GkError):
+class PolicyError(KeyGenError):
     """A password or passphrase is too weak."""
 
 
-class GlyphError(GkError):
-    """The GLYPH does not open, or the keys do not fit in it."""
+class UniversalKeyError(KeyGenError):
+    """The UniversalKey does not open, or the keys do not fit in it."""
 
 
 def _normalise(text: str, what: str) -> bytes:
     if not text:
-        raise GkError(f"empty {what}")
+        raise KeyGenError(f"empty {what}")
     return unicodedata.normalize("NFC", text).encode("utf-8")
 
 
 def derive(login: str, password: str, profile: str = "real") -> bytes:
     """IDSEED = Argon2id(password, salt = "atCGS/id/v1/" + profile + "/" + login), 32 bytes (C1)."""
     if profile not in KDF_PROFILES:
-        raise GkError(f"unknown KDF profile: {profile!r}")
+        raise KeyGenError(f"unknown KDF profile: {profile!r}")
     memory, iterations, lanes = KDF_PROFILES[profile]
     salt = SALT_PREFIX.encode() + profile.encode() + b"/" + _normalise(login, "login")
     return Argon2id(
@@ -133,7 +141,7 @@ def uid_of(public: bytes) -> str:
 
 
 def check_password(password: str, login: str = "") -> None:
-    """S3: the GLYPH master password. Raises PolicyError; never echoes the password."""
+    """S3: the UniversalKey master password. Raises PolicyError; never echoes the password."""
     text = unicodedata.normalize("NFC", password)
     if len(text) < MIN_PASSWORD:
         raise PolicyError(f"the password must have at least {MIN_PASSWORD} characters")
@@ -151,7 +159,7 @@ def check_key_passphrase(passphrase: str, master_password: str | None = None) ->
     """S9: a passphrase a person types for a key file. Where ssh-keygen accepts '' and 5 characters.
 
     With ``master_password``, the two must differ: a key file's passphrase falls to OpenSSH's
-    bcrypt, far cheaper to attack than the GLYPH's Argon2id, so a stolen key file must not
+    bcrypt, far cheaper to attack than the UniversalKey's Argon2id, so a stolen key file must not
     let anyone test guesses at the master password.
     """
     if not passphrase or not passphrase.strip():
@@ -170,7 +178,7 @@ def check_not_master_password(passphrase: str | None, master_password: str | Non
 
 def _part(value: str, what: str) -> str:
     if not _NAME_PART.match(value):
-        raise GkError(f"{what} may only contain letters, digits, '.', '_' and '-'")
+        raise KeyGenError(f"{what} may only contain letters, digits, '.', '_' and '-'")
     return value
 
 
@@ -183,9 +191,9 @@ def check_server(server: str) -> str:
     name = server.lower()
     for provider, (host, _) in PLATFORMS.items():
         if name in (provider, host) or name.startswith(provider + "_"):
-            raise GkError(f"{server!r} is a git provider: use --git-provider {provider}")
+            raise KeyGenError(f"{server!r} is a git provider: use --git-provider {provider}")
     if server.startswith((".", "-")):
-        raise GkError("a server name cannot start with '.' or '-'")
+        raise KeyGenError("a server name cannot start with '.' or '-'")
     return _part(server, "server")
 
 
@@ -193,10 +201,10 @@ def check_repo(repo: str) -> str:
     """A repository as OWNER/NAME (``flipoyo/adminSys``), for a deploy key."""
     parts = repo.split("/")
     if len(parts) != 2 or not all(parts):
-        raise GkError(f"a deploy key names its repository as OWNER/NAME, e.g. flipoyo/adminSys: {repo!r}")
+        raise KeyGenError(f"a deploy key names its repository as OWNER/NAME, e.g. flipoyo/adminSys: {repo!r}")
     for part in parts:
         if part.startswith((".", "-")):
-            raise GkError("a repository owner or name cannot start with '.' or '-'")
+            raise KeyGenError("a repository owner or name cannot start with '.' or '-'")
         _part(part, "repository")
     return repo
 
@@ -213,7 +221,7 @@ def deploy_host(platform: str, repo: str) -> str:
 def check_user(user: str) -> str:
     """A login on a server. It cannot start with '-', so a printed ssh command never reads it as an option."""
     if user.startswith("-"):
-        raise GkError("a user name cannot start with '-'")
+        raise KeyGenError("a user name cannot start with '-'")
     return _part(user, "user")
 
 
@@ -225,9 +233,9 @@ def key_name(platform: str = "", hostname: str = "", profile: str = "", server: 
     """
     platform = platform.lower()
     if platform and server:
-        raise GkError("give a git provider or a server, not both")
+        raise KeyGenError("give a git provider or a server, not both")
     if platform and platform not in PLATFORMS:
-        raise GkError(f"unsupported git provider {platform!r}; one of {', '.join(PLATFORMS)}. "
+        raise KeyGenError(f"unsupported git provider {platform!r}; one of {', '.join(PLATFORMS)}. "
                       f"For any other ssh host, use --server {platform}")
     target = platform or (check_server(server) if server else "")
     parts = [target, _part(hostname, "hostname"), _part(profile, "profile")]
@@ -250,7 +258,7 @@ class SshKey:
     """One ssh key, in the shape of atCGS's SshKey (C4).
 
     ``repo`` carries the key name (``id_ed25519_github_laptop_pro``) and ``role``
-    the profile, so a key keeps its file name through the GLYPH. The private half
+    the profile, so a key keeps its file name through the UniversalKey. The private half
     is an unencrypted OpenSSH key held in memory only.
     """
 
@@ -276,7 +284,7 @@ class SshKey:
 
 
 def inside_git_worktree(path: Path) -> bool:
-    """S5: a GLYPH must never be written where git could add it."""
+    """S5: a UniversalKey must never be written where git could add it."""
     for parent in [path.resolve(), *path.resolve().parents]:
         if (parent / ".git").exists():
             return True
@@ -309,7 +317,7 @@ def _export(key: SshKey, passphrase: str, ssh_dir: str | Path | None, comment: s
     path = directory / _part(key.repo, "key name")
     pub_path = path.with_name(path.name + ".pub")
     if path.exists() or pub_path.exists():
-        raise GkError(f"an ssh key already exists: {path}")
+        raise KeyGenError(f"an ssh key already exists: {path}")
     private = load_ssh_private_key(key.private.encode(), password=None).private_bytes(
         Encoding.PEM, PrivateFormat.OpenSSH, BestAvailableEncryption(passphrase.encode()))
     _write_private(path, private)
@@ -321,7 +329,7 @@ def _export(key: SshKey, passphrase: str, ssh_dir: str | Path | None, comment: s
 def _read_key_file(path: str | Path) -> bytes:
     path = Path(path).expanduser()
     if not path.is_file():
-        raise GkError(f"no key file: {path}")
+        raise KeyGenError(f"no key file: {path}")
     return path.read_bytes()
 
 
@@ -330,7 +338,7 @@ class KeyGen:
 
     >>> kg = KeyGen("me@x.org", password)          # derives once; nothing is stored
     >>> key = kg.ssh_key("github", "laptop", "pro")
-    >>> kg.glyph_add(key); kg.write(key); kg.load_into_agent(key)
+    >>> kg.universal_add(key); kg.write(key); kg.load_into_agent(key)
     """
 
     def __init__(self, login: str, password: str, profile: str | None = None, *,
@@ -338,11 +346,11 @@ class KeyGen:
         self._env = os.environ if env is None else env
         profile = profile or self._env.get(PROFILE_ENV, "real")
         if profile not in KDF_PROFILES:
-            raise GkError(f"{PROFILE_ENV} must be one of {sorted(KDF_PROFILES)}")
+            raise KeyGenError(f"{PROFILE_ENV} must be one of {sorted(KDF_PROFILES)}")
         if profile == "test":
             if self._env.get(ALLOW_TEST_ENV) != "1":
-                raise GkError(f"the 'test' profile is for CI only; set {ALLOW_TEST_ENV}=1 to use it")
-            warnings.warn("gk: the 'test' KDF profile is weak; never use it for real keys", RuntimeWarning, stacklevel=2)
+                raise KeyGenError(f"the 'test' profile is for CI only; set {ALLOW_TEST_ENV}=1 to use it")
+            warnings.warn("genkey: the 'test' KDF profile is weak; never use it for real keys", RuntimeWarning, stacklevel=2)
         check_password(password, login)
         self.login, self.profile = login, profile
         self._seed = derive(login, password, profile)
@@ -367,8 +375,8 @@ class KeyGen:
         """The passphrase of an exported key file: HKDF(IDSEED, "gk/passphrase/v1"), hex. Not the password (D1)."""
         return self._hkdf(PASSPHRASE_INFO).hex()
 
-    def glyph_key(self) -> bytes:
-        return self._hkdf(GLYPH_INFO)
+    def universal_seal_key(self) -> bytes:
+        return self._hkdf(UNIVERSAL_KEY_INFO)
 
     def __repr__(self) -> str:
         return f"KeyGen(uid={self.uid})"
@@ -399,13 +407,13 @@ class KeyGen:
         line only when ``user`` is given: ssh uses your local login otherwise.
         """
         if '"' in str(key_path):
-            raise GkError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
+            raise KeyGenError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
         if platform and server:
-            raise GkError("give a git provider or a server, not both")
+            raise KeyGenError("give a git provider or a server, not both")
         if user and not server:
-            raise GkError("--user goes with --server")
+            raise KeyGenError("--user goes with --server")
         if repo and not platform:
-            raise GkError("--deploy-key goes with --git-provider")
+            raise KeyGenError("--deploy-key goes with --git-provider")
         check_user(user)
         if platform and repo:
             host, hostname, user_line, head = deploy_host(platform, repo), PLATFORMS[platform.lower()][0], "git", ""
@@ -452,7 +460,7 @@ class KeyGen:
         config path and whether the block was written.
         """
         if not platform and not server:
-            raise GkError("an ssh config block needs a git provider or a server")
+            raise KeyGenError("an ssh config block needs a git provider or a server")
         block = cls.ssh_config(platform, key_path, server, user, repo)  # checks every field before any write
         host = cls.config_host(platform, server, repo)
         path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
@@ -494,7 +502,7 @@ class KeyGen:
 
     @staticmethod
     def write_key(key: SshKey, passphrase: str, ssh_dir: str | Path | None = None, *, comment: str = "") -> Path:
-        """The simple use, with no identity and no GLYPH: write ``key`` as ``ssh-keygen`` would.
+        """The simple use, with no identity and no UniversalKey: write ``key`` as ``ssh-keygen`` would.
 
         ``passphrase`` is the one the user typed (S9: 8+ characters, never empty). It is not
         compared with a master password: a caller that holds one must call
@@ -506,7 +514,7 @@ class KeyGen:
 
     def write(self, key: SshKey, ssh_dir: str | Path | None = None, *,
               passphrase: str | None = None, comment: str | None = None) -> Path:
-        """Export ``key``; without ``passphrase``, the one derived from the identity (GLYPH mode).
+        """Export ``key``; without ``passphrase``, the one derived from the identity (UniversalKey mode).
 
         The master password is not kept, so a typed ``passphrase`` is not compared with it here:
         call ``check_not_master_password`` before, as the CLI does.
@@ -524,12 +532,12 @@ class KeyGen:
         except TypeError:
             return True
         except ValueError:
-            raise GkError(f"not an OpenSSH private key: {path}") from None
+            raise KeyGenError(f"not an OpenSSH private key: {path}") from None
         return False
 
     @staticmethod
     def read_key(path: str | Path, passphrase: str | None = None, *, role: str = "") -> SshKey:
-        """Read an existing key file, e.g. a level 1 key, so it can go into the GLYPH.
+        """Read an existing key file, e.g. a level 1 key, so it can go into the UniversalKey.
 
         The key keeps its file name. The file itself is left as it is.
         """
@@ -538,9 +546,9 @@ class KeyGen:
         try:
             key = load_ssh_private_key(data, password=passphrase.encode() if passphrase else None)
         except TypeError:
-            raise GkError(f"the key file has a passphrase: {path}") from None
+            raise KeyGenError(f"the key file has a passphrase: {path}") from None
         except ValueError:
-            raise GkError(f"wrong passphrase, or not an OpenSSH private key: {path}") from None
+            raise KeyGenError(f"wrong passphrase, or not an OpenSSH private key: {path}") from None
         pem = key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()).decode()
         return SshKey(_part(path.name, "key name"), role, pem)
 
@@ -552,62 +560,87 @@ class KeyGen:
         env = os.environ if env is None else env
         sock = env.get("SSH_AUTH_SOCK")
         if not sock:
-            raise GkError("no ssh-agent: run  eval \"$(ssh-agent -s)\"  first")
+            raise KeyGenError("no ssh-agent: run  eval \"$(ssh-agent -s)\"  first")
         if not shutil.which("ssh-add"):
-            raise GkError("ssh-add was not found on PATH")
+            raise KeyGenError("ssh-add was not found on PATH")
         command = ["ssh-add"] + (["-t", str(int(lifetime))] if lifetime else []) + ["-"]
         result = subprocess.run(command, input=key.private.encode(), capture_output=True,
                                 env={**os.environ, "SSH_AUTH_SOCK": sock}, check=False)
         if result.returncode != 0:
-            raise GkError("ssh-add refused the key: " + result.stderr.decode(errors="replace").strip()[:200])
+            raise KeyGenError("ssh-add refused the key: " + result.stderr.decode(errors="replace").strip()[:200])
 
     def load_into_agent(self, key: SshKey, *, lifetime: int | None = None) -> None:
         self.add_to_agent(key, lifetime=lifetime, env=self._env)
 
-    # --- the GLYPH (S1, S5) ------------------------------------------------------------
+    # --- the UniversalKey (S1, S5) ------------------------------------------------------------
 
-    def glyph_path(self) -> Path:
-        base = self._env.get(GLYPHS_ENV)
-        return (Path(base) if base else Path.home() / ".cgs" / ".glyph") / f"{self.uid}.glyph"
+    def universal_path(self) -> Path:
+        base = self._env.get(UNIVERSAL_KEY_DIR_ENV)
+        return (Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR) / f"{self.uid}{UNIVERSAL_KEY_SUFFIX}"
 
-    def glyph_seal(self, keys: Sequence[SshKey]) -> bytes:
-        """Seal ssh keys into an 8 192-byte GLYPH that atCGS opens; a fresh nonce each time."""
+    @staticmethod
+    def universal_bytes(level: int = 0) -> int:
+        """The size of a UniversalKey at ``level``: 8 192 bytes at level 0, four times more per level."""
+        return UNIVERSAL_KEY_BYTES * UNIVERSAL_KEY_GROWTH**level
+
+    @classmethod
+    def universal_level(cls, sealed: bytes) -> int:
+        """The level a UniversalKey's length names; UniversalKeyError for any other length."""
+        for level in range(UNIVERSAL_KEY_MAX_LEVEL + 1):
+            if len(sealed) == cls.universal_bytes(level):
+                return level
+        raise UniversalKeyError("not a UniversalKey: wrong size, magic or version")
+
+    def universal_seal(self, keys: Sequence[SshKey], min_level: int = 0) -> bytes:
+        """Seal ssh keys into a UniversalKey that atCGS opens; a fresh nonce each time.
+
+        The file takes the smallest level the keys fit in, and never less than ``min_level``:
+        it grows, it never shrinks, as atCGS's does.
+        """
         payload = json.dumps([{"repo": k.repo, "role": k.role, "private": k.private} for k in keys]).encode()
-        if _LENGTH.size + len(payload) > PLAINTEXT:
-            raise GlyphError(f"{len(keys)} ssh keys do not fit in one GLYPH ({PLAINTEXT} bytes)")
+        used = _LENGTH.size + len(payload)
+        level = next((n for n in range(min_level, UNIVERSAL_KEY_MAX_LEVEL + 1)
+                      if used <= self.universal_bytes(n) - HEADER - TAG), None)
+        if level is None:
+            largest = self.universal_bytes(UNIVERSAL_KEY_MAX_LEVEL) - HEADER - TAG
+            raise UniversalKeyError(f"{len(keys)} ssh keys do not fit in one UniversalKey ({largest} bytes)")
         plaintext = _LENGTH.pack(len(payload)) + payload
-        plaintext += bytes(PLAINTEXT - len(plaintext))
+        plaintext += bytes(self.universal_bytes(level) - HEADER - TAG - len(plaintext))
         nonce = os.urandom(NONCE)
-        header = MAGIC + bytes([GLYPH_VERSION]) + nonce
-        glyph = header + ChaCha20Poly1305(self.glyph_key()).encrypt(nonce, plaintext, header)
-        assert len(glyph) == GLYPH_BYTES
-        return glyph
+        header = MAGIC + bytes([UNIVERSAL_KEY_VERSION]) + nonce
+        sealed = header + ChaCha20Poly1305(self.universal_seal_key()).encrypt(nonce, plaintext, header)
+        assert len(sealed) == self.universal_bytes(level)
+        return sealed
 
-    def glyph_open(self, glyph: bytes) -> list[SshKey]:
-        """Open a GLYPH; a wrong password or a single changed bit is refused."""
-        if len(glyph) != GLYPH_BYTES or glyph[:4] != MAGIC or glyph[4] != GLYPH_VERSION:
-            raise GlyphError("not a GLYPH: wrong size, magic or version")
-        header, nonce = glyph[:HEADER], glyph[5:HEADER]
+    def universal_open(self, sealed: bytes) -> list[SshKey]:
+        """Open a UniversalKey of any level; a wrong password or a single changed bit is refused."""
+        self.universal_level(sealed)
+        if sealed[:4] != MAGIC or sealed[4] != UNIVERSAL_KEY_VERSION:
+            raise UniversalKeyError("not a UniversalKey: wrong size, magic or version")
+        header, nonce = sealed[:HEADER], sealed[5:HEADER]
         try:
-            plaintext = ChaCha20Poly1305(self.glyph_key()).decrypt(nonce, glyph[HEADER:], header)
+            plaintext = ChaCha20Poly1305(self.universal_seal_key()).decrypt(nonce, sealed[HEADER:], header)
         except InvalidTag:
-            raise GlyphError("the GLYPH does not open: wrong login/password, or the GLYPH was altered") from None
+            raise UniversalKeyError("the UniversalKey does not open: wrong login/password, or the UniversalKey was altered") from None
         (length,) = _LENGTH.unpack_from(plaintext)
         return [SshKey(e["repo"], e["role"], e["private"]) for e in json.loads(plaintext[4:4 + length])]
 
-    def glyph_keys(self, path: str | Path | None = None) -> list[SshKey]:
-        target = Path(path) if path else self.glyph_path()
-        return self.glyph_open(target.read_bytes()) if target.exists() else []
+    def universal_keys(self, path: str | Path | None = None) -> list[SshKey]:
+        target = Path(path) if path else self.universal_path()
+        return self.universal_open(target.read_bytes()) if target.exists() else []
 
-    def glyph_add(self, key: SshKey, path: str | Path | None = None) -> Path:
-        """Add ``key`` to this user's GLYPH, keeping one backup of the previous file (S5, S1)."""
-        target = Path(path) if path else self.glyph_path()
+    def universal_add(self, key: SshKey, path: str | Path | None = None) -> Path:
+        """Add ``key`` to this user's UniversalKey, keeping one backup of the previous file (S5, S1)."""
+        target = Path(path) if path else self.universal_path()
         if inside_git_worktree(target.parent):
-            raise GkError(f"refusing to write a GLYPH inside a git work tree: {target.parent}")
-        existing = self.glyph_keys(target)
+            raise KeyGenError(f"refusing to write a UniversalKey inside a git work tree: {target.parent}")
+        current = target.read_bytes() if target.exists() else None
+        existing = self.universal_open(current) if current else []
         if any(k.repo == key.repo for k in existing):
-            raise GkError(f"the GLYPH already holds a key named {key.repo}")
-        sealed = self.glyph_seal([*existing, key])
+            raise KeyGenError(f"the UniversalKey already holds a key named {key.repo}")
+        sealed = self.universal_seal([*existing, key], min_level=self.universal_level(current) if current else 0)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(target.parent, 0o700)  # S5 even for a folder made by hand, e.g. with a plain mkdir -p
         if target.exists():
             backup = target.with_name(target.name + ".bak")
             shutil.copyfile(target, backup)
@@ -616,5 +649,5 @@ class KeyGen:
         return target
 
     def find(self, name: str | None = None, path: str | Path | None = None) -> list[SshKey]:
-        keys = self.glyph_keys(path)
+        keys = self.universal_keys(path)
         return [k for k in keys if name is None or k.repo == name]

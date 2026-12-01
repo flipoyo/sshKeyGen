@@ -18,8 +18,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("ATCGS_KDF_PROFILE", "test")
-    monkeypatch.setenv("GK_ALLOW_TEST_PROFILE", "1")
-    monkeypatch.setenv("ATCGS_GLYPHS", str(tmp_path / "glyphs"))
+    monkeypatch.setenv("SSHKEYGEN_ALLOW_TEST_PROFILE", "1")
+    monkeypatch.setenv("ATCGS_UKEYS", str(tmp_path / "ukeys"))
     monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     monkeypatch.delenv("SSH_AGENT_PID", raising=False)
     return home
@@ -30,7 +30,7 @@ def agent(monkeypatch):
     """A private ssh-agent, killed at the end of the test."""
     if not shutil.which("ssh-agent"):
         pytest.skip("ssh-agent not available")
-    sockdir = tempfile.mkdtemp(prefix="gk-", dir="/tmp")  # short: a socket path is limited to ~100 bytes
+    sockdir = tempfile.mkdtemp(prefix="genkey-", dir="/tmp")  # short: a socket path is limited to ~100 bytes
     sock = os.path.join(sockdir, "agent")
     out = subprocess.run(["ssh-agent", "-a", sock, "-s"], capture_output=True, text=True, check=True).stdout
     pid = next(p for p in out.split(";") if "SSH_AGENT_PID=" in p).split("=")[1]
@@ -44,7 +44,7 @@ def agent(monkeypatch):
 def kg():
     import warnings
 
-    from gk import KeyGen
+    from sshKeyGen import KeyGen
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)

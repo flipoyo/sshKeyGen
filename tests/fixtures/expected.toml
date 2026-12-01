@@ -1,0 +1,21 @@
+# Test fixtures, made with the 'test' KDF profile and the public credentials of tests/vectors.toml
+# (me@x.org / "correct horse battery staple 42"). genkey-0.4.3_id_ed25519 is a TEST-ONLY private
+# key, encrypted with the passphrase derived from those public credentials: it guards nothing.
+# atcgs-*.ukey were sealed by atCGS itself, genkey-0.4.3.* by genkey 0.4.3, on 2026-12-01.
+
+[genkey-043]
+file = "genkey-0.4.3.ukey"
+keys = [{ name = "id_ed25519_github_laptop", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw+IKxwX4zPlmUI7QccTY3Mq8KFJwHDEhC2kyuUysVM" }, { name = "id_ed25519_htb1", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK6VLLittglNGtXhaLHq7r0UPCBZb9iKttKRqJPYaPhz" }]
+key_file = "genkey-0.4.3_id_ed25519"
+key_file_public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBw+IKxwX4zPlmUI7QccTY3Mq8KFJwHDEhC2kyuUysVM"
+
+[atcgs-level0]
+file = "atcgs-1.13.2-alpha-level0.ukey"
+written_by = "atCGS 1.13.2-alpha"
+keys = [{ name = "id_ed25519_github_atcgs", role = "dev", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnM5EWF69mVzIKZbxPTN9uYJcB5xTw+kgN/Q/ZmYstA" }, { name = "id_ed25519_gitlab_atcgs", role = "ops", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEzItoHCmAFCCG1rPucM3mRR1SaAhgKqq/npQrUC4qZK" }]
+
+[atcgs-level1]
+file = "atcgs-1.13.2-alpha-level1.ukey"
+written_by = "atCGS 1.13.2-alpha"
+keys = [{ name = "id_ed25519_github_atcgs", role = "dev", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAnM5EWF69mVzIKZbxPTN9uYJcB5xTw+kgN/Q/ZmYstA" }, { name = "id_ed25519_gitlab_atcgs", role = "ops", public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEzItoHCmAFCCG1rPucM3mRR1SaAhgKqq/npQrUC4qZK" }]
+

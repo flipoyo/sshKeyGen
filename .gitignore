@@ -217,9 +217,14 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# gk
+# sshKeyGen: UniversalKey files, never in git (S5)
+*.ukey
+*.ukey.bak
+# the files atCGS still writes, until it is renamed too (DevTickets Dependency/atCGS)
 *.glyph
 *.glyph.bak
+# test fixtures only: made with the 'test' profile and public test credentials
+!tests/fixtures/*.ukey
 __pycache__/
 .pytest_cache/
 .ruff_cache/

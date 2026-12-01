@@ -1,4 +1,4 @@
-"""The genkey command (`pixi run genkey`, or `gk` after pipx): a thin parser over KeyGen.
+"""The genkey command (`pixi run genkey`, or `genkey` once installed): a thin parser over KeyGen.
 
 No logic lives here (ticket, section 3). Every field has a name:
 
@@ -6,12 +6,12 @@ No logic lives here (ticket, section 3). Every field has a name:
     genkey --email me@x.org --server htb1 [--user me] --host laptop  the same, for any ssh server
     genkey --email me@x.org --git-provider github --deploy-key OWNER/REPO --host htb1
                                                                on a server: a read-only key for one repository
-    genkey --universal --email me@x.org ...                    level 2: also in your GLYPH, for every machine
-    genkey make-universal --email me@x.org --name NAME         move a level 1 key of ~/.ssh into the GLYPH
-    genkey load --email me@x.org [--name NAME]                 put GLYPH keys in the agent, nothing on disk
-    genkey export --email me@x.org --name NAME                 write a GLYPH key to ~/.ssh
+    genkey --universal --email me@x.org ...                    level 2: also in your UniversalKey, for every machine
+    genkey make-universal --email me@x.org --name NAME         move a level 1 key of ~/.ssh into the UniversalKey
+    genkey load --email me@x.org [--name NAME]                 put UniversalKey keys in the agent, nothing on disk
+    genkey export --email me@x.org --name NAME                 write a UniversalKey key to ~/.ssh
     genkey passphrase --email me@x.org                         print the derived key-file passphrase
-    genkey list --email me@x.org                               list the GLYPH's keys
+    genkey list --email me@x.org                               list the UniversalKey's keys
 
 A key goes to a git provider (--git-provider github, gitlab or codeberg) or to any ssh
 server (--server NAME, e.g. htb1 or localhost), never both. With neither, genkey makes
@@ -21,7 +21,7 @@ The short form `genkey EMAIL [GIT_PROVIDER] [HOST] [PROFILE]` still works, as ge
 
 A key file is protected by a passphrase you type (8+ characters), as ssh-keygen does.
 The master password (16+ characters) is asked only at level 2: --universal, and every
-command that reads the GLYPH. --derived-passphrase derives the key file's passphrase
+command that reads the UniversalKey. --derived-passphrase derives the key file's passphrase
 from it instead of asking.
 
 Secrets are read with getpass, or from a file descriptor with --password-fd, one per
@@ -37,10 +37,10 @@ import os
 import sys
 from pathlib import Path
 
-from gk.keygen import (
+from sshKeyGen.keygen import (
     PLATFORMS,
-    GkError,
     KeyGen,
+    KeyGenError,
     __version__,
     check_key_passphrase,
     check_not_master_password,
@@ -69,7 +69,7 @@ def _secret(prompt: str, fd: int | None) -> str:
 def _new_secret(prompt: str, fd: int | None) -> str:
     first = _secret(prompt, fd)
     if fd is None and getpass.getpass("Again: ") != first:
-        raise GkError("the two entries differ")
+        raise KeyGenError("the two entries differ")
     return first
 
 
@@ -82,13 +82,13 @@ def _own_passphrase(fd: int | None, master: str | None = None) -> str:
     first = getpass.getpass(KEY_PROMPT)
     check_key_passphrase(first, master)
     if getpass.getpass("Again: ") != first:
-        raise GkError("the two entries differ")
+        raise KeyGenError("the two entries differ")
     return first
 
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="genkey", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--version", action="version", version=f"gk {__version__}")
+    p.add_argument("--version", action="version", version=f"genkey {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
     def field(sp: argparse.ArgumentParser, name: str, help_text: str, *aliases: str) -> None:
@@ -124,27 +124,26 @@ def _parser() -> argparse.ArgumentParser:
     field(c, "host", "a name for this machine, e.g. laptop", "--hostname")
     field(c, "profile", "an extra name part, e.g. pro")
     c.add_argument("--universal", action="store_true",
-                   help="level 2: also keep the key in your GLYPH, under a master password, for every machine")
-    c.add_argument("--glyph", dest="universal", action="store_true", help=argparse.SUPPRESS)
+                   help="level 2: also keep the key in your UniversalKey, under a master password, for every machine")
     passphrase_choice(c)
-    c.add_argument("--no-export", action="store_true", help="GLYPH only; write nothing to ~/.ssh (implies --universal)")
+    c.add_argument("--no-export", action="store_true", help="UniversalKey only; write nothing to ~/.ssh (implies --universal)")
     c.add_argument("--no-agent", action="store_true", help="do not load the key into the ssh-agent")
     c.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
-    mu = sub.add_parser("make-universal", help="put an existing ~/.ssh key in your GLYPH; the file is unchanged")
+    mu = sub.add_parser("make-universal", help="put an existing ~/.ssh key in your UniversalKey; the file is unchanged")
     common(mu)
     field(mu, "name", "the key file in ~/.ssh, e.g. id_ed25519_github_laptop (required)")
-    ld = sub.add_parser("load", help="load GLYPH keys into the ssh-agent; nothing is written to disk")
+    ld = sub.add_parser("load", help="load UniversalKey keys into the ssh-agent; nothing is written to disk")
     common(ld)
     field(ld, "name", "one key, e.g. id_ed25519_github_laptop (default: all)")
     ld.add_argument("--lifetime", type=int, default=3600, metavar="SECONDS", help="agent lifetime (default 3600)")
-    ex = sub.add_parser("export", help="write a GLYPH key to ~/.ssh")
+    ex = sub.add_parser("export", help="write a UniversalKey key to ~/.ssh")
     common(ex)
     field(ex, "name", "the key, e.g. id_ed25519_github_laptop (required)")
     passphrase_choice(ex)
     ex.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
     ps = sub.add_parser("passphrase", help="print the derived key-file passphrase (it is a secret)")
     common(ps)
-    ls = sub.add_parser("list", help="list the GLYPH's keys")
+    ls = sub.add_parser("list", help="list the UniversalKey's keys")
     common(ls)
     return p
 
@@ -183,7 +182,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                 check_repo(args.deploy_key)
                 # the key name says which repository it opens: id_ed25519_github_htb1_adminsys
                 args.profile = args.profile or args.deploy_key.split("/")[1].lower()
-        except GkError as error:
+        except KeyGenError as error:
             parser.error(str(error))
     if args.command in {"load", "export", "make-universal"}:
         _merge(parser, args, "name", required=args.command != "load")
@@ -192,18 +191,18 @@ def _parse(argv: list[str]) -> argparse.Namespace:
 
 
 def _create(args: argparse.Namespace) -> int:
-    """Level 1 by default: a key for this machine. Level 2, --universal: also sealed in the GLYPH."""
+    """Level 1 by default: a key for this machine. Level 2, --universal: also sealed in the UniversalKey."""
     fd = args.password_fd
-    glyph = args.universal or args.derived_passphrase or args.no_export
+    universal = args.universal or args.derived_passphrase or args.no_export
     key = KeyGen.ssh_key(args.git_provider, args.host, args.profile, args.server)
     ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
     if not args.no_export and any((ssh_dir / name).exists() for name in (key.repo, key.repo + ".pub")):
-        raise GkError(f"an ssh key already exists: {ssh_dir / key.repo}")  # checked before the GLYPH changes
-    master = _new_secret(MASTER_PROMPT, fd) if glyph else None
+        raise KeyGenError(f"an ssh key already exists: {ssh_dir / key.repo}")  # checked before the UniversalKey changes
+    master = _new_secret(MASTER_PROMPT, fd) if universal else None
     kg = KeyGen(args.email, master) if master is not None else None
     own = None if args.no_export or args.derived_passphrase else _own_passphrase(fd, master)
     if kg is not None:
-        print(f"GLYPH   : {kg.glyph_add(key)}")
+        print(f"UNIVKEY : {kg.universal_add(key)}")
     path = None
     if not args.no_export:
         path = kg.write(key, ssh_dir, passphrase=own) if kg else KeyGen.write_key(key, own, ssh_dir, comment=args.email)
@@ -216,7 +215,7 @@ def _create(args: argparse.Namespace) -> int:
     elif path and not (args.git_provider or args.server):
         try:
             print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
-        except GkError as error:
+        except KeyGenError as error:
             print(f"config  : no example: {error}")
     public_path = path.with_name(path.name + ".pub") if path else None
     public_line = public_path.read_text(encoding="utf-8").strip() if public_path else f"{key.public} {args.email}"
@@ -235,7 +234,7 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
     try:
         config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user,
                                                 repo=repo)
-    except GkError as error:  # the key is already written: say why the config is not, and carry on
+    except KeyGenError as error:  # the key is already written: say why the config is not, and carry on
         print(f"config  : not written: {error}")
         return
     host = KeyGen.config_host(platform, server, repo)
@@ -247,7 +246,7 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
 
 
 def _make_universal(args: argparse.Namespace) -> int:
-    """Level 1 to level 2: seal an existing key file in the GLYPH. The file stays as it is."""
+    """Level 1 to level 2: seal an existing key file in the UniversalKey. The file stays as it is."""
     fd = args.password_fd
     ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
     path = ssh_dir / args.name
@@ -258,9 +257,9 @@ def _make_universal(args: argparse.Namespace) -> int:
     key = KeyGen.read_key(path, passphrase)
     try:
         check_not_master_password(passphrase, master)
-    except GkError:
-        raise GkError(f"this key file's passphrase is your master password: change it first with  ssh-keygen -p -f {path}") from None
-    print(f"GLYPH   : {kg.glyph_add(key)}")
+    except KeyGenError:
+        raise KeyGenError(f"this key file's passphrase is your master password: change it first with  ssh-keygen -p -f {path}") from None
+    print(f"UNIVKEY : {kg.universal_add(key)}")
     print(f"{key.repo} is now universal: use it on any machine with  genkey export  or  genkey load.")
     print(f"Its file {path} is unchanged.")
     return 0
@@ -274,20 +273,20 @@ def _run(args: argparse.Namespace) -> int:
     fd = args.password_fd
     master = _secret(MASTER_PROMPT, fd)
     kg = KeyGen(args.email, master)
-    if args.command != "passphrase" and not kg.glyph_path().exists():
-        raise GkError(f"no GLYPH for this e-mail and master password: {kg.glyph_path()} does not exist")
+    if args.command != "passphrase" and not kg.universal_path().exists():
+        raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
     if args.command == "passphrase":
         print("Anyone with this passphrase and your key file can use the key.", file=sys.stderr)
         print(kg.passphrase())
         return 0
     if args.command == "list":
-        for key in kg.glyph_keys():
+        for key in kg.universal_keys():
             print(f"{key.repo}\t{key.fingerprint}")
         return 0
     if args.command == "load":
         keys = kg.find(args.name)
         if not keys:
-            raise GkError("no matching key in the GLYPH")
+            raise KeyGenError("no matching key in the UniversalKey")
         for key in keys:
             kg.load_into_agent(key, lifetime=args.lifetime)
             print(f"loaded {key.repo} for {args.lifetime}s")
@@ -295,7 +294,7 @@ def _run(args: argparse.Namespace) -> int:
     # export
     found = kg.find(args.name)
     if not found:
-        raise GkError("no such key in the GLYPH")
+        raise KeyGenError("no such key in the UniversalKey")
     own = None if args.derived_passphrase else _own_passphrase(fd, master)
     path = kg.write(found[0], args.ssh_dir, passphrase=own)
     print(f"exported {path}")
@@ -311,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         argv.insert(0, "create")  # genkey --email X ...  or the short form  genkey EMAIL [PLATFORM] [HOST] [PROFILE]
     try:
         return _run(_parse(argv))
-    except GkError as error:
+    except KeyGenError as error:
         print(f"genkey: {error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

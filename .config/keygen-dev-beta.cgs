@@ -27,8 +27,8 @@
 #   .dev, .localSpec, .claude  ComplexGitSync_CGS-ALPHA (ComplexGitSync's agentic content);
 #                              adapt it on the sshKeyGen branch right after the checkout.
 #   .omniscience               main
-# The planning surface is .agent/.local/.dev/DevTickets. The tickets tracked in the root's
-# own .localSpec/DevTickets (1-gk) predate this Operating Space.
+# The planning surface is .agent/.local/.dev/DevTickets. The root's former .localSpec/DevTickets
+# (KeyGenPackage, 1-gk) was moved there and archived on 2026-12-01.
 #
 # .self-history is not declared (its remote has no main): `self-history adopt` gives the
 # twin a fresh history. The memory's nested config-memory.cgs stays disabled.

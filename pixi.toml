@@ -1,6 +1,6 @@
 [workspace]
-name = "gk"
-version = "0.4.3"  # SemVer 2.0.0; must equal gk.__version__ and pyproject.toml
+name = "sshKeyGen"
+version = "1.0.0"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pyproject.toml
 license = "Apache-2.0"
 license-file = "LICENSE"
 # Same channels, platforms and Python as atCGS, so both observe one environment.
@@ -12,7 +12,10 @@ test = "python -m pytest tests"
 lint = "ruff check ."
 # The single CLI, as `pixi run cgitsync ...` in ComplexGitSync: every command goes through it.
 #   pixi run genkey --email me@x.org --git-provider github --host laptop
-genkey = { cmd = "python -m gk", description = "make, load, export and list ssh keys (the gk package's CLI)" }
+genkey = { cmd = "python -m sshKeyGen", description = "make, load, export and list ssh keys (the sshKeyGen package's CLI)" }
+# Release (orchestrator): bumps the version in every file that holds it. The script lives in the
+# private .dev mount, so a public-only checkout cannot cut a release.
+bump-version = "python .agent/.local/.dev/scripts/bump_version.py"
 
 [dependencies]
 python = "3.11.*"
@@ -22,7 +25,7 @@ cryptography = ">=44"
 bcrypt = ">=4"
 
 [pypi-dependencies]
-gk = { path = ".", editable = true }
+sshKeyGen = { path = ".", editable = true }
 
 # ComplexGitSync on the HydrologicalTwin line (HT-BETA), as adminSys, cawaqs and HTAS pin
 # it: `pixi run cgitsync bootstrap .config/keygen-dev-beta.cgs` builds the development

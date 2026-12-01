@@ -1,3 +1,7 @@
 line-length = 120
 target-version = "py311"
 src = ["src", "tests"]
+
+[lint.per-file-ignores]
+# The package is named after the project, sshKeyGen, as ComplexGitSync's is (owner, 2026-12-01).
+"src/sshKeyGen/*" = ["N999"]
