@@ -64,7 +64,7 @@ here rather than credited as co-authors on commits, merges or pull requests.
 
 Main assistance:
 
-- **Claude** (Anthropic) — Claude Code with Claude Sonnet 5.5, Claude Opus 5.5 and Claude Fable 5.1
+- **Claude** (Anthropic) — Claude Code with Claude Sonnet 5.5, Claude Opus 5.5
 
 Responsibility for everything in this repository rests under the license terms.
 
