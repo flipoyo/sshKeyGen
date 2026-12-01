@@ -4,10 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gk"
-version = "0.4.2"  # SemVer 2.0.0; must equal gk.__version__ and pixi.toml
+version = "0.4.3"  # SemVer 2.0.0; must equal gk.__version__ and pixi.toml
 description = "ssh keys from one login and one password, compatible with atCGS"
 readme = "README.md"
-license = { text = "MIT" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Nicolas Flipo" }]
 requires-python = ">=3.11"
 dependencies = ["cryptography>=44", "bcrypt>=4"]

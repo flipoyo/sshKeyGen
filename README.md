@@ -1,4 +1,4 @@
-# genkey v0.4.2
+# genkey v0.4.3
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -70,5 +70,7 @@ Responsibility for everything in this repository rests under the license terms.
 
 ## License
 
-Distributed under the [MIT License](LICENSE): free to use, modify and
-redistribute, provided as is, without warranty or liability.
+Distributed under the [Apache License 2.0](LICENSE) (see [NOTICE](NOTICE)): free to use,
+modify and redistribute, provided as is, without warranty or liability. It is the license
+of the low-level tools of the same ecosystem (ComplexGitSync, adminSys). Releases up to and
+including 0.4.2 were distributed under the MIT License.

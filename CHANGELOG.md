@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/gk/keygen.py`; a test keeps the three equal.
 
+## 0.4.3
+
+- License: **Apache-2.0**, instead of MIT, as the other low-level tools of the ecosystem
+  (ComplexGitSync, adminSys). New `NOTICE`; `pyproject.toml` and `pixi.toml` declare
+  `Apache-2.0`. Releases up to and including 0.4.2 remain available under MIT. No change to
+  the code.
+
 ## 0.4.2
 
 - `--deploy-key OWNER/REPO` (with `--git-provider`): a key for a **server** that opens one
