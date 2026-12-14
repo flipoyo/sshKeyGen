@@ -145,7 +145,7 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--port", type=int, default=None, metavar="P", help="with --address: the Port to write (1 to 65535)")
     c.add_argument("--deploy-key", default="", metavar="OWNER/REPO",
                    help="with --git-provider: a read-only key for this one repository (for a server), "
-                        "with its own Host alias, e.g. flipoyo/adminSys -> github-adminsys")
+                        "with its own Host alias, e.g. OWNER/adminSys -> github-adminsys")
     field(c, "host", "a name for this machine, e.g. laptop", "--hostname")
     field(c, "profile", "an extra name part, e.g. pro")
     c.add_argument("--universal", action="store_true",

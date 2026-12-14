@@ -16,6 +16,7 @@ Versions follow [Semantic Versioning](https://semver.org). The version is writte
 - New [TUTOS/05_unlock_a_git_crypt_repository.md](TUTOS/05_unlock_a_git_crypt_repository.md),
   and a server block with `Port` in `docs/ssh-git-guide.md`.
 - `genkey crypt-lock` exits with status 1 when it skipped a tree that is still unlocked. Nothing a 1.0.0 release wrote changes: the UniversalKey is read and written byte for byte as before, and a server block without the new options is the same.
+- The `--deploy-key` help text, Tutorial 4 and the examples use the placeholder `OWNER/adminSys` instead of a real account name.
 
 ## 1.0.0
 

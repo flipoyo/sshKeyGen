@@ -200,10 +200,10 @@ def check_server(server: str) -> str:
 
 
 def check_repo(repo: str) -> str:
-    """A repository as OWNER/NAME (``flipoyo/adminSys``), for a deploy key."""
+    """A repository as OWNER/NAME (``OWNER/adminSys``), for a deploy key."""
     parts = repo.split("/")
     if len(parts) != 2 or not all(parts):
-        raise KeyGenError(f"a deploy key names its repository as OWNER/NAME, e.g. flipoyo/adminSys: {repo!r}")
+        raise KeyGenError(f"a deploy key names its repository as OWNER/NAME, e.g. OWNER/adminSys: {repo!r}")
     for part in parts:
         if part.startswith((".", "-")):
             raise KeyGenError("a repository owner or name cannot start with '.' or '-'")
@@ -212,7 +212,7 @@ def check_repo(repo: str) -> str:
 
 
 def deploy_host(platform: str, repo: str) -> str:
-    """The ssh alias of a deploy key: ``github-adminsys`` for github and flipoyo/adminSys.
+    """The ssh alias of a deploy key: ``github-adminsys`` for github and OWNER/adminSys.
 
     Each deploy key opens one repository, so each needs its own ``Host`` name: two deploy
     keys behind one ``Host github.com`` would make ssh offer the wrong one.

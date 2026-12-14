@@ -14,7 +14,7 @@ anyone who breaks into the server can push to all your repositories. A deploy ke
 repository, read-only by default, and you can revoke it without touching your other keys.
 
 **Who it is for.** Anyone who clones a private repository on a server (for example
-`flipoyo/adminSys` on a fresh AlmaLinux machine). You have followed Tutorial 1 once.
+`OWNER/adminSys` on a fresh AlmaLinux machine). You have followed Tutorial 1 once.
 
 **What you need to do with it.** Run the three steps **on the server**, once per repository.
 
@@ -42,7 +42,7 @@ That is why genkey gives each deploy key its own `Host` alias.
 ## Step 1. Make the key, on the server
 
 ```bash
-pixi run genkey --email you@example.org --git-provider github --deploy-key flipoyo/adminSys --host htb1
+pixi run genkey --email you@example.org --git-provider github --deploy-key OWNER/adminSys --host htb1
 ```
 
 - `--deploy-key OWNER/REPO` names the repository the key opens.
@@ -63,7 +63,7 @@ Host github-adminsys
 ## Step 2. Register it in the repository
 
 genkey ends with the page to open, for example
-`https://github.com/flipoyo/adminSys/settings/keys` (repository → Settings → Deploy keys →
+`https://github.com/OWNER/adminSys/settings/keys` (repository → Settings → Deploy keys →
 *Add deploy key*). Paste the public line, give it a title that names the server (`htb1`),
 and leave **Allow write access** unchecked.
 
@@ -73,15 +73,15 @@ tutorial avoids.
 ## Step 3. Test, then clone through the alias
 
 ```bash
-ssh -T git@github-adminsys                          # "Hi flipoyo/adminSys! You've successfully authenticated..."
-git clone git@github-adminsys:flipoyo/adminSys.git  # the alias, not github.com
+ssh -T git@github-adminsys                          # "Hi OWNER/adminSys! You've successfully authenticated..."
+git clone git@github-adminsys:OWNER/adminSys.git  # the alias, not github.com
 ```
 
 The greeting names the **repository**, not your login: that is how you know it is a deploy
 key. A repository already cloned with `git@github.com:...` is switched with:
 
 ```bash
-git remote set-url origin git@github-adminsys:flipoyo/adminSys.git
+git remote set-url origin git@github-adminsys:OWNER/adminSys.git
 ```
 
 ## When the server already has a key in your account
