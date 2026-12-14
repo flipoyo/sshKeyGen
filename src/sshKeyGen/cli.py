@@ -11,7 +11,22 @@ No logic lives here (ticket, section 3). Every field has a name:
     genkey load --email me@x.org [--name NAME]                 put UniversalKey keys in the agent, nothing on disk
     genkey export --email me@x.org --name NAME                 write a UniversalKey key to ~/.ssh
     genkey passphrase --email me@x.org                         print the derived key-file passphrase
-    genkey list --email me@x.org                               list the UniversalKey's keys
+    genkey list --email me@x.org                               list the UniversalKey's keys and the git-crypt names
+    genkey create --email me@x.org --server htb1 --hosts-file secrets/hosts.toml --host laptop
+                                                               the Host block takes address, port and login from the inventory
+    genkey create --email me@x.org --server htb1 --address 192.0.2.10 [--port 22] --host laptop
+                                                               the same, without the file (not with --hosts-file)
+
+    genkey crypt-init [REPO] --email me@x.org [--name OWNER/NAME]    git-crypt init, then keep the key under your master password
+    genkey crypt-add [REPO] --email me@x.org [--name OWNER/NAME]     keep the key of a repository you unlocked by hand
+    genkey crypt-unlock [REPO] --email me@x.org [--name OWNER/NAME]  take the key from the store and unlock REPO
+    genkey crypt-lock [DIR]                                          end a session: lock every unlocked repository under DIR
+                                                                     (asks no password; says what remains on this machine;
+                                                                     exit status 1 if a tree was skipped: its key is still on disk)
+
+REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
+whatever the URL's form; --name overrides it. The git-crypt key stays in REPO/.git/git-crypt/ while
+the repository is unlocked, and until genkey crypt-lock.
 
 A key goes to a git provider (--git-provider github, gitlab or codeberg) or to any ssh
 server (--server NAME, e.g. htb1 or localhost), never both. With neither, genkey makes
@@ -34,9 +49,13 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 
+from sshKeyGen.gitcrypt import GitCrypt
+from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
     PLATFORMS,
     KeyGen,
@@ -48,10 +67,12 @@ from sshKeyGen.keygen import (
     check_user,
 )
 
-COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list"}
+CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
+COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "crypt-lock", *CRYPT_COMMANDS}
 TOP_LEVEL = {"-h", "--help", "--version"}
 MASTER_PROMPT = "Master password (16+ characters): "
 KEY_PROMPT = "Key passphrase (8+ characters): "
+_ADDRESS = re.compile(r"[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}")  # AdditionalSpecs 1.1: no leading '-', no space, no quote
 
 
 def _fd_line(fd: int) -> str:
@@ -118,6 +139,10 @@ def _parser() -> argparse.ArgumentParser:
                         help="any other ssh server, by its name or address, e.g. htb1, build.lab.org, localhost")
     c.add_argument("--platform", dest="old_platform", help=argparse.SUPPRESS)  # replaced in 0.4.0, see _parse
     c.add_argument("--user", default="", metavar="LOGIN", help="your login on --server (default: ssh uses your local one)")
+    c.add_argument("--hosts-file", default="", metavar="PATH",
+                   help="with --server: take address, port and login from this host's entry in adminSys's hosts.toml")
+    c.add_argument("--address", default="", metavar="A", help="with --server: the HostName to write, without a file")
+    c.add_argument("--port", type=int, default=None, metavar="P", help="with --address: the Port to write (1 to 65535)")
     c.add_argument("--deploy-key", default="", metavar="OWNER/REPO",
                    help="with --git-provider: a read-only key for this one repository (for a server), "
                         "with its own Host alias, e.g. flipoyo/adminSys -> github-adminsys")
@@ -143,8 +168,22 @@ def _parser() -> argparse.ArgumentParser:
     ex.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
     ps = sub.add_parser("passphrase", help="print the derived key-file passphrase (it is a secret)")
     common(ps)
-    ls = sub.add_parser("list", help="list the UniversalKey's keys")
+    ls = sub.add_parser("list", help="list the UniversalKey's keys and the git-crypt names")
     common(ls)
+    crypt_help = {
+        "crypt-init": "git-crypt init in REPO, then keep its key under your master password",
+        "crypt-add": "keep the key of a repository already unlocked, under your master password",
+        "crypt-unlock": "take REPO's key from the store and unlock it; the key stays in .git/git-crypt/ until crypt-lock",
+    }
+    for command, text in crypt_help.items():
+        cp = sub.add_parser(command, help=text)
+        cp.add_argument("repo", nargs="?", default=".", metavar="REPO", help="a work tree (default: .)")
+        cp.add_argument("--email", dest="email_opt", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
+        cp.add_argument("--name", dest="repo_name", metavar="OWNER/NAME",
+                        help="the name to keep the key under (default: OWNER/NAME of the origin remote)")
+        cp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
+    cl = sub.add_parser("crypt-lock", help="lock every unlocked git-crypt repository under DIR; asks no password")
+    cl.add_argument("directory", nargs="?", default=".", metavar="DIR", help="a folder (default: .)")
     return p
 
 
@@ -162,7 +201,16 @@ def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str,
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "crypt-lock":
+        return args  # no e-mail, no password
     _merge(parser, args, "email", required=True)
+    if args.command in CRYPT_COMMANDS:
+        if args.repo_name is not None:
+            try:
+                args.repo_name = _check_crypt_name(args.repo_name)
+            except KeyGenError as error:
+                parser.error(str(error))
+        return args
     if args.command == "create" and args.old_platform is not None:
         flag = "--git-provider" if args.old_platform.lower() in PLATFORMS else "--server"
         parser.error(f"--platform is replaced: use {flag} {args.old_platform} "
@@ -176,7 +224,20 @@ def _parse(argv: list[str]) -> argparse.Namespace:
             parser.error("--user goes with --server")
         if args.deploy_key and not args.git_provider:
             parser.error("--deploy-key goes with --git-provider")
+        args.host_entry = None
+        if (args.hosts_file or args.address or args.port is not None) and not args.server:
+            parser.error("--hosts-file, --address and --port go with --server")
+        if args.hosts_file and (args.address or args.port is not None):
+            parser.error("give --hosts-file or --address and --port, not both: one source for the block")
+        if args.port is not None and not args.address and not args.hosts_file:
+            parser.error("--port goes with --address")
         try:
+            if args.address or args.port is not None:
+                _check_address(args.address, args.port)
+            if args.hosts_file:
+                args.host_entry = read_host(Path(args.hosts_file).expanduser(), args.server)
+                args.address, args.port = args.host_entry.address, args.host_entry.port
+                args.user = args.user or args.host_entry.login  # --user wins over the entry's login
             check_user(args.user)  # before any key is written, as --server is
             if args.deploy_key:
                 check_repo(args.deploy_key)
@@ -188,6 +249,22 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         _merge(parser, args, "name", required=args.command != "load")
         args.name = args.name or None
     return args
+
+
+def _check_address(address: str, port: int | None) -> None:
+    """A HostName and a Port that ssh can read, before any key is written. The message never repeats the address."""
+    if address and not _ADDRESS.fullmatch(address):
+        raise KeyGenError("the address may hold only A-Z a-z 0-9 . : - (at most 253 characters, no leading '-')")
+    if port is not None and not 1 <= port <= 65535:
+        raise KeyGenError("the port is a number from 1 to 65535")
+
+
+def _check_crypt_name(name: str) -> str:
+    """A repository's name in the store: OWNER/NAME, no space or control character."""
+    parts = name.split("/")
+    if len(parts) != 2 or not all(parts) or name.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in name):
+        raise KeyGenError("--name is OWNER/NAME, e.g. OWNER/adminSys")
+    return name
 
 
 def _create(args: argparse.Namespace) -> int:
@@ -211,7 +288,8 @@ def _create(args: argparse.Namespace) -> int:
         KeyGen.add_to_agent(key)
         print("agent   : loaded")
     if path and (args.git_provider or args.server) and not args.no_config:
-        _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key)
+        _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key,
+                address=args.address, port=args.port)
     elif path and not (args.git_provider or args.server):
         try:
             print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
@@ -230,10 +308,12 @@ def _create(args: argparse.Namespace) -> int:
     return 0
 
 
-def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "") -> None:
+def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "",
+            *, address: str = "", port: int | None = None) -> None:
+    extra = {"address": address, "port": port} if address else {}  # without them, the call is 1.0.0's
     try:
         config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user,
-                                                repo=repo)
+                                                repo=repo, **extra)
     except KeyGenError as error:  # the key is already written: say why the config is not, and carry on
         print(f"config  : not written: {error}")
         return
@@ -243,6 +323,8 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
     else:
         print(f"config  : {config} already has a 'Host {host}' entry; left unchanged.\n"
               f"          To use this key there, set its IdentityFile line to {key_path}")
+        if address:  # the address goes to the terminal, never into a file
+            print(f"          and its HostName line to {address}" + (f", its Port line to {port}" if port is not None else ""))
 
 
 def _make_universal(args: argparse.Namespace) -> int:
@@ -265,23 +347,97 @@ def _make_universal(args: argparse.Namespace) -> int:
     return 0
 
 
+def _list(kg: KeyGen) -> int:
+    """The UniversalKey's keys, then the names in the crypt store (``<name>\\tgit-crypt``)."""
+    has_crypt = kg.crypt_path().exists()
+    if not kg.universal_path().exists() and not has_crypt:
+        raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
+    if kg.universal_path().exists():
+        for key in kg.universal_keys():
+            print(f"{key.repo}\t{key.fingerprint}")
+    if has_crypt:
+        for name in kg.crypt_names():
+            print(f"{name}\tgit-crypt")
+    return 0
+
+
+def _crypt(args: argparse.Namespace) -> int:
+    """crypt-init, crypt-add and crypt-unlock: the repository and its name are checked before the password is asked."""
+    repo = Path(args.repo).expanduser()
+    name = args.repo_name or GitCrypt.repo_name(repo)
+    unlocked = GitCrypt.is_unlocked(repo)
+    if args.command == "crypt-unlock" and unlocked:
+        print(f"{name} is already unlocked; left as it is.")
+        return 0
+    if args.command == "crypt-add" and not unlocked:
+        raise KeyGenError(f"{repo} is not unlocked: unlock it first, then  genkey crypt-add")
+    fd = args.password_fd
+    master = _secret(MASTER_PROMPT, fd)
+    kg = KeyGen(args.email, master)
+    exists = kg.crypt_path().exists()
+    if not exists and args.command != "crypt-unlock" and fd is None and getpass.getpass("Again: ") != master:
+        raise KeyGenError("the two entries differ")  # this password makes the store: typed twice
+    if args.command == "crypt-unlock":
+        if not exists:
+            raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
+        key = kg.crypt_get(name)
+        print(f"The git-crypt key stays in {repo / '.git' / 'git-crypt'} until  genkey crypt-lock  "
+              "(on a machine you do not own, run it before you leave).", file=sys.stderr)
+        sys.stderr.flush()
+        GitCrypt.unlock(repo, key)
+        print(f"unlocked {name}")
+        return 0
+    if exists and name in kg.crypt_names():  # before git-crypt init changes the repository
+        raise KeyGenError(f"the crypt store already holds {name}")
+    key = GitCrypt.init(repo) if args.command == "crypt-init" else GitCrypt.export(repo)
+    retry = f"genkey crypt-add {shlex.quote(str(args.repo))} --email {shlex.quote(args.email)}"
+    if args.repo_name:
+        retry += f" --name {shlex.quote(args.repo_name)}"
+    try:
+        print(f"CRYPT   : {kg.crypt_add(name, key)}")
+    except KeyGenError as error:
+        print(f"genkey: {error}", file=sys.stderr)
+        print(f"The key of {name} is only in {repo / '.git' / 'git-crypt'} for now. To store it, run:\n  {retry}",
+              file=sys.stderr)
+        return 1
+    print(f"{name} is kept in your crypt store: use  genkey crypt-unlock  on any machine that has the file.")
+    return 0
+
+
+def _crypt_lock(args: argparse.Namespace) -> int:
+    """End a session: lock what is unlocked under DIR, name what could not be, say what stays on the machine."""
+    report = GitCrypt.lock_all(Path(args.directory).expanduser())
+    for path in report.locked:
+        print(f"locked  : {path}")
+    for path, reason in report.skipped:
+        print(f"skipped : {path}: {reason}")
+    if not report.locked and not report.skipped:
+        print("nothing was unlocked here.")
+    print("Remaining on this machine:")
+    for line in report.remaining:
+        print(f"  {line}")
+    return 1 if report.skipped else 0  # a skipped tree still holds the key on disk: not a clean end of session
+
+
 def _run(args: argparse.Namespace) -> int:
     if args.command == "create":
         return _create(args)
     if args.command == "make-universal":
         return _make_universal(args)
+    if args.command == "crypt-lock":
+        return _crypt_lock(args)
+    if args.command in CRYPT_COMMANDS:
+        return _crypt(args)
     fd = args.password_fd
     master = _secret(MASTER_PROMPT, fd)
     kg = KeyGen(args.email, master)
+    if args.command == "list":
+        return _list(kg)
     if args.command != "passphrase" and not kg.universal_path().exists():
         raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
     if args.command == "passphrase":
         print("Anyone with this passphrase and your key file can use the key.", file=sys.stderr)
         print(kg.passphrase())
-        return 0
-    if args.command == "list":
-        for key in kg.universal_keys():
-            print(f"{key.repo}\t{key.fingerprint}")
         return 0
     if args.command == "load":
         keys = kg.find(args.name)

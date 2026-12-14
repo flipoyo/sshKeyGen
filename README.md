@@ -1,4 +1,4 @@
-# genkey v1.0.0
+# genkey v1.1.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -16,6 +16,10 @@ pixi run genkey --email you@example.org --server myserver --user you --host lapt
 
 # On a server, for one private repository: a read-only deploy key (TUTOS/04)
 pixi run genkey --email you@example.org --git-provider github --deploy-key OWNER/REPO --host myserver
+
+# Unlock a git-crypt repository from your sealed key, then lock it again (TUTOS/05)
+pixi run genkey crypt-unlock ../NAME --email you@example.org
+pixi run genkey crypt-lock ..
 ```
 
 Put your e-mail, where the key goes (`--git-provider github`, `gitlab` or `codeberg`, or
@@ -42,6 +46,7 @@ Every step is in [TUTOS/](TUTOS/README.md). Start with the first one.
 2. [A key for every machine](TUTOS/02_key_for_every_machine.md): the master password and the UniversalKey.
 3. [Make an existing key universal](TUTOS/03_make_a_key_universal.md): move a key into the UniversalKey.
 4. [A deploy key on a server](TUTOS/04_deploy_key_on_a_server.md): a read-only key for one repository.
+5. [Unlock a git-crypt repository](TUTOS/05_unlock_a_git_crypt_repository.md): keep its key sealed, unlock, lock.
 
 For ssh and Git themselves, see [docs/ssh-git-guide.md](docs/ssh-git-guide.md).
 

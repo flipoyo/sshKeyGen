@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "1.0.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "1.1.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -67,6 +67,8 @@ UNIVERSAL_KEY_INFO = b"atCGS/glyph/v1"
 # --- sshKeyGen's own purposes (C3). The "gk/" prefix is frozen: it is part of every derived
 # passphrase, so renaming it would make every exported key file unreadable. ---
 PASSPHRASE_INFO = b"gk/passphrase/v1"
+CRYPT_INFO = b"gk/crypt/v1"  # the crypt store's own seal key: it never opens as a UniversalKey
+CRYPT_SUFFIX = ".crypt.ukey"
 
 # --- UniversalKey layout, atCGS's (atcgs/glyph.py): the file's length names its level ---
 UNIVERSAL_KEY_BYTES = 8192  # level 0
@@ -283,6 +285,21 @@ class SshKey:
         return f"SshKey(repo={self.repo!r}, role={self.role!r})"
 
 
+def check_address(address: str) -> str:
+    """A server address that ssh can take: no space or control character, no quote, no leading dash."""
+    if (not address or address.startswith("-") or '"' in address or "'" in address
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in address)):
+        raise KeyGenError("a server address has no space and no quote, and does not start with a dash")
+    return address
+
+
+def check_port(port: int) -> int:
+    """A TCP port, 1 to 65535."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise KeyGenError("a port is a whole number from 1 to 65535")
+    return port
+
+
 def inside_git_worktree(path: Path) -> bool:
     """S5: a UniversalKey must never be written where git could add it."""
     for parent in [path.resolve(), *path.resolve().parents]:
@@ -378,6 +395,9 @@ class KeyGen:
     def universal_seal_key(self) -> bytes:
         return self._hkdf(UNIVERSAL_KEY_INFO)
 
+    def crypt_seal_key(self) -> bytes:
+        return self._hkdf(CRYPT_INFO)
+
     def __repr__(self) -> str:
         return f"KeyGen(uid={self.uid})"
 
@@ -400,11 +420,13 @@ class KeyGen:
         return f"ssh {user + '@' if user else ''}{server}"
 
     @staticmethod
-    def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "", repo: str = "") -> str:
+    def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "", repo: str = "",
+                   *, address: str = "", port: int | None = None) -> str:
         """The ``Host`` block for a git provider or a ``server``; with neither, an example to adapt.
 
         The key path is quoted, so a space cannot break ssh. A server's block has a ``User``
-        line only when ``user`` is given: ssh uses your local login otherwise.
+        line only when ``user`` is given: ssh uses your local login otherwise. With ``address``
+        (a server only), ``HostName`` is the address, and ``Port`` is written only when ``port`` is given.
         """
         if '"' in str(key_path):
             raise KeyGenError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
@@ -415,16 +437,23 @@ class KeyGen:
         if repo and not platform:
             raise KeyGenError("--deploy-key goes with --git-provider")
         check_user(user)
+        if (address or port is not None) and not server:
+            raise KeyGenError("--address and --port go with --server")
+        if address:
+            check_address(address)
+        if port is not None:
+            check_port(port)
         if platform and repo:
             host, hostname, user_line, head = deploy_host(platform, repo), PLATFORMS[platform.lower()][0], "git", ""
         elif platform:
             host, hostname, user_line, head = PLATFORMS[platform.lower()][0], PLATFORMS[platform.lower()][0], "git", ""
         elif server:
-            host, hostname, user_line, head = check_server(server), server, user, ""
+            host, hostname, user_line, head = check_server(server), address or server, user, ""
         else:
             host, hostname, user_line, head = "myserver", "example.org", "myuser", "# Generic SSH configuration example\n"
+        port_block = f"    Port {port}\n" if port is not None and server else ""
         user_block = f"    User {user_line}\n" if user_line else ""
-        return (f"{head}Host {host}\n    HostName {hostname}\n{user_block}"
+        return (f"{head}Host {host}\n    HostName {hostname}\n{port_block}{user_block}"
                 f"    IdentityFile \"{key_path}\"\n    IdentitiesOnly yes\n")
 
     @staticmethod
@@ -452,21 +481,27 @@ class KeyGen:
     @classmethod
     def add_ssh_config(cls, platform: str, key_path: str | Path,
                        config_path: str | Path | None = None, *, server: str = "", user: str = "",
-                       repo: str = "") -> tuple[Path, bool]:
+                       repo: str = "", address: str = "", port: int | None = None) -> tuple[Path, bool]:
         """Add the git provider's or the server's ``Host`` block to ``~/.ssh/config`` (mode 600).
 
         An existing ``Host`` entry for the same server is never changed: ssh obeys the first
         entry it finds, and rewriting a person's config could break what works. Returns the
-        config path and whether the block was written.
+        config path and whether the block was written. With an ``address``, a config inside a
+        git work tree is never written: ``KeyGenError`` carries the block to paste by hand.
         """
         if not platform and not server:
             raise KeyGenError("an ssh config block needs a git provider or a server")
-        block = cls.ssh_config(platform, key_path, server, user, repo)  # checks every field before any write
+        block = cls.ssh_config(platform, key_path, server, user, repo,
+                               address=address, port=port)  # checks every field before any write
         host = cls.config_host(platform, server, repo)
         path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if cls.ssh_config_has_host(existing, host):
             return path, False
+        if address and inside_git_worktree(path.parent):
+            raise KeyGenError(
+                f"{path} sits inside a git work tree, so genkey writes nothing there. "
+                f"Paste this block into your ssh config by hand:\n\n{block}")
         separator = "" if not existing else "\n" if existing.endswith("\n") else "\n\n"
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -586,10 +621,44 @@ class KeyGen:
     @classmethod
     def universal_level(cls, sealed: bytes) -> int:
         """The level a UniversalKey's length names; UniversalKeyError for any other length."""
+        return cls._level_of(sealed, "UniversalKey")
+
+    @classmethod
+    def _level_of(cls, sealed: bytes, what: str) -> int:
         for level in range(UNIVERSAL_KEY_MAX_LEVEL + 1):
             if len(sealed) == cls.universal_bytes(level):
                 return level
-        raise UniversalKeyError("not a UniversalKey: wrong size, magic or version")
+        raise UniversalKeyError(f"not a {what}: wrong size, magic or version")
+
+    def _seal(self, info: bytes, payload: bytes, min_level: int, what: str, items: str, count: int) -> bytes:
+        """The one sealing helper: ``payload`` under ``HKDF(IDSEED, info)``, in atCGS's layout."""
+        used = _LENGTH.size + len(payload)
+        level = next((n for n in range(min_level, UNIVERSAL_KEY_MAX_LEVEL + 1)
+                      if used <= self.universal_bytes(n) - HEADER - TAG), None)
+        if level is None:
+            largest = self.universal_bytes(UNIVERSAL_KEY_MAX_LEVEL) - HEADER - TAG
+            raise UniversalKeyError(f"{count} {items} do not fit in one {what} ({largest} bytes)")
+        plaintext = _LENGTH.pack(len(payload)) + payload
+        plaintext += bytes(self.universal_bytes(level) - HEADER - TAG - len(plaintext))
+        nonce = os.urandom(NONCE)
+        header = MAGIC + bytes([UNIVERSAL_KEY_VERSION]) + nonce
+        sealed = header + ChaCha20Poly1305(self._hkdf(info)).encrypt(nonce, plaintext, header)
+        assert len(sealed) == self.universal_bytes(level)
+        return sealed
+
+    def _open(self, info: bytes, sealed: bytes, what: str) -> bytes:
+        """The one opening helper: the payload bytes; a wrong password, a changed bit or another purpose is refused."""
+        self._level_of(sealed, what)
+        if sealed[:4] != MAGIC or sealed[4] != UNIVERSAL_KEY_VERSION:
+            raise UniversalKeyError(f"not a {what}: wrong size, magic or version")
+        header, nonce = sealed[:HEADER], sealed[5:HEADER]
+        try:
+            plaintext = ChaCha20Poly1305(self._hkdf(info)).decrypt(nonce, sealed[HEADER:], header)
+        except InvalidTag:
+            raise UniversalKeyError(
+                f"the {what} does not open: wrong login/password, or the {what} was altered") from None
+        (length,) = _LENGTH.unpack_from(plaintext)
+        return plaintext[4:4 + length]
 
     def universal_seal(self, keys: Sequence[SshKey], min_level: int = 0) -> bytes:
         """Seal ssh keys into a UniversalKey that atCGS opens; a fresh nonce each time.
@@ -598,32 +667,12 @@ class KeyGen:
         it grows, it never shrinks, as atCGS's does.
         """
         payload = json.dumps([{"repo": k.repo, "role": k.role, "private": k.private} for k in keys]).encode()
-        used = _LENGTH.size + len(payload)
-        level = next((n for n in range(min_level, UNIVERSAL_KEY_MAX_LEVEL + 1)
-                      if used <= self.universal_bytes(n) - HEADER - TAG), None)
-        if level is None:
-            largest = self.universal_bytes(UNIVERSAL_KEY_MAX_LEVEL) - HEADER - TAG
-            raise UniversalKeyError(f"{len(keys)} ssh keys do not fit in one UniversalKey ({largest} bytes)")
-        plaintext = _LENGTH.pack(len(payload)) + payload
-        plaintext += bytes(self.universal_bytes(level) - HEADER - TAG - len(plaintext))
-        nonce = os.urandom(NONCE)
-        header = MAGIC + bytes([UNIVERSAL_KEY_VERSION]) + nonce
-        sealed = header + ChaCha20Poly1305(self.universal_seal_key()).encrypt(nonce, plaintext, header)
-        assert len(sealed) == self.universal_bytes(level)
-        return sealed
+        return self._seal(UNIVERSAL_KEY_INFO, payload, min_level, "UniversalKey", "ssh keys", len(keys))
 
     def universal_open(self, sealed: bytes) -> list[SshKey]:
         """Open a UniversalKey of any level; a wrong password or a single changed bit is refused."""
-        self.universal_level(sealed)
-        if sealed[:4] != MAGIC or sealed[4] != UNIVERSAL_KEY_VERSION:
-            raise UniversalKeyError("not a UniversalKey: wrong size, magic or version")
-        header, nonce = sealed[:HEADER], sealed[5:HEADER]
-        try:
-            plaintext = ChaCha20Poly1305(self.universal_seal_key()).decrypt(nonce, sealed[HEADER:], header)
-        except InvalidTag:
-            raise UniversalKeyError("the UniversalKey does not open: wrong login/password, or the UniversalKey was altered") from None
-        (length,) = _LENGTH.unpack_from(plaintext)
-        return [SshKey(e["repo"], e["role"], e["private"]) for e in json.loads(plaintext[4:4 + length])]
+        payload = self._open(UNIVERSAL_KEY_INFO, sealed, "UniversalKey")
+        return [SshKey(e["repo"], e["role"], e["private"]) for e in json.loads(payload)]
 
     def universal_keys(self, path: str | Path | None = None) -> list[SshKey]:
         target = Path(path) if path else self.universal_path()
@@ -639,6 +688,12 @@ class KeyGen:
         if any(k.repo == key.repo for k in existing):
             raise KeyGenError(f"the UniversalKey already holds a key named {key.repo}")
         sealed = self.universal_seal([*existing, key], min_level=self.universal_level(current) if current else 0)
+        self._write_store(target, sealed)
+        return target
+
+    @staticmethod
+    def _write_store(target: Path, sealed: bytes) -> None:
+        """S5: folder 0700, file 0600, atomic, one ``.bak`` of the previous file."""
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(target.parent, 0o700)  # S5 even for a folder made by hand, e.g. with a plain mkdir -p
         if target.exists():
@@ -646,6 +701,44 @@ class KeyGen:
             shutil.copyfile(target, backup)
             os.chmod(backup, 0o600)
         _write_private(target, sealed, replace=True)
+
+    # --- the crypt store: the git-crypt keys of the user's repositories (I1, S5, S10) ----------
+
+    def crypt_path(self) -> Path:
+        base = self._env.get(UNIVERSAL_KEY_DIR_ENV)
+        return (Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR) / f"{self.uid}{CRYPT_SUFFIX}"
+
+    def _crypt_entries(self) -> tuple[list[dict[str, str]], int]:
+        target = self.crypt_path()
+        if not target.exists():
+            return [], 0
+        sealed = target.read_bytes()
+        return list(json.loads(self._open(CRYPT_INFO, sealed, "crypt store"))), self._level_of(sealed, "crypt store")
+
+    def crypt_names(self) -> list[str]:
+        """The repository names the crypt store holds; empty when there is no store."""
+        return [e["name"] for e in self._crypt_entries()[0]]
+
+    def crypt_get(self, name: str) -> bytes:
+        """The git-crypt key stored under ``name``; KeyGenError when the store does not hold it."""
+        for entry in self._crypt_entries()[0]:
+            if entry["name"] == name:
+                return b64decode(entry["key"])
+        raise KeyGenError(f"the crypt store holds no key named {name}")
+
+    def crypt_add(self, name: str, key: bytes) -> Path:
+        """Add a git-crypt key under ``name``, keeping one backup of the previous file (S5)."""
+        if not name or not key:
+            raise KeyGenError("the crypt store needs a name and a key")
+        target = self.crypt_path()
+        if inside_git_worktree(target.parent):
+            raise KeyGenError(f"refusing to write the crypt store inside a git work tree: {target.parent}")
+        existing, level = self._crypt_entries()
+        if any(e["name"] == name for e in existing):
+            raise KeyGenError(f"the crypt store already holds a key named {name}")
+        payload = json.dumps([*existing, {"name": name, "key": b64encode(key).decode("ascii")}]).encode()
+        sealed = self._seal(CRYPT_INFO, payload, level, "crypt store", "git-crypt keys", len(existing) + 1)
+        self._write_store(target, sealed)
         return target
 
     def find(self, name: str | None = None, path: str | Path | None = None) -> list[SshKey]:

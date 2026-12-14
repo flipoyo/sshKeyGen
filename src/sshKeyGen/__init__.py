@@ -1,6 +1,9 @@
 """sshKeyGen: ssh keys from one login and one password, compatible with atCGS."""
 
+from sshKeyGen.gitcrypt import GitCrypt, GitCryptError, LockReport
+from sshKeyGen.hosts import HostEntry, read_host
 from sshKeyGen.keygen import (
+    CRYPT_INFO,
     KeyGen,
     KeyGenError,
     PolicyError,
@@ -15,8 +18,13 @@ from sshKeyGen.keygen import (
 )
 
 __all__ = [
+    "CRYPT_INFO",
+    "GitCrypt",
+    "GitCryptError",
+    "HostEntry",
     "KeyGen",
     "KeyGenError",
+    "LockReport",
     "PolicyError",
     "SshKey",
     "UniversalKeyError",
@@ -26,4 +34,5 @@ __all__ = [
     "check_password",
     "derive",
     "key_name",
+    "read_host",
 ]

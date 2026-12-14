@@ -1,0 +1,15 @@
+# A fake inventory: documentation addresses only (RFC 5737).
+[HTB1]
+address = "192.0.2.10"
+port    = 2222
+login   = "admin"
+family  = "rhel"
+
+[MOLO1]
+address = "192.0.2.20"
+login   = "ops_1"
+family  = "debian"
+
+[V6]
+address = "2001:db8::1"
+login   = "admin"

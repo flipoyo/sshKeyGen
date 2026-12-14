@@ -133,6 +133,22 @@ Host gitlab.com
   IdentitiesOnly yes
 ```
 
+A server whose address you keep in an inventory (a file in a git-crypt repository), with its
+`Port`; the address is a documentation one, and it never goes into a tracked file
+([Tutorial 5](../TUTOS/05_unlock_a_git_crypt_repository.md)):
+
+```sshconfig
+Host htb1
+  HostName 192.0.2.10
+  Port 22
+  User admin
+  IdentityFile ~/.ssh/<server_key>
+  IdentitiesOnly yes
+```
+
+`pixi run genkey create --server htb1 --hosts-file PATH` writes it; `--address` and `--port`
+do the same without the file.
+
 Permissions:
 
 ```bash

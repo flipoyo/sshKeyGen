@@ -1,6 +1,6 @@
 [workspace]
 name = "sshKeyGen"
-version = "1.0.0"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pyproject.toml
+version = "1.1.0"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pyproject.toml
 license = "Apache-2.0"
 license-file = "LICENSE"
 # Same channels, platforms and Python as atCGS, so both observe one environment.
@@ -25,6 +25,14 @@ pytest = "*"
 ruff = "*"
 cryptography = ">=44"
 bcrypt = ">=4"
+
+# git-crypt for the crypt-* commands and their tests (the tests skip when it is missing).
+# conda-forge has it for linux-64 and osx-arm64, not for win-64 (not a claimed platform).
+[target.linux-64.dependencies]
+git-crypt = "*"
+
+[target.osx-arm64.dependencies]
+git-crypt = "*"
 
 [pypi-dependencies]
 sshKeyGen = { path = ".", editable = true }

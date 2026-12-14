@@ -3,6 +3,20 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 1.1.0
+
+- git-crypt keys: `genkey crypt-init`, `crypt-add` and `crypt-unlock` keep each repository's
+  key in a sealed file beside your UniversalKey, `~/.cgs/.ukey/<uid>.crypt.ukey`, and hand it to
+  git-crypt without leaving a copy. `genkey crypt-lock` locks every unlocked repository under a
+  folder and says what remains on the machine. `--name OWNER/NAME` overrides a repository's
+  name. `genkey list` also lists the stored names.
+- A server block from an inventory: `genkey create --server htb1 --hosts-file PATH` takes
+  address, port and login from the host's entry; `--address` and `--port` give them without a
+  file. The address never goes into a tracked file.
+- New [TUTOS/05_unlock_a_git_crypt_repository.md](TUTOS/05_unlock_a_git_crypt_repository.md),
+  and a server block with `Port` in `docs/ssh-git-guide.md`.
+- `genkey crypt-lock` exits with status 1 when it skipped a tree that is still unlocked. Nothing a 1.0.0 release wrote changes: the UniversalKey is read and written byte for byte as before, and a server block without the new options is the same.
+
 ## 1.0.0
 
 This release **breaks** names and the place of the UniversalKey file, not its bytes. What to change:
