@@ -233,6 +233,8 @@ dist/
 
 # ComplexGitSync Operating Space (.config/keygen-dev-beta.cgs): cgitsync's own state and
 # the mounts, so a bootstrapped root stays clean
+# a lane's working copy, made by the harness (AgentConduct 4.5)
+.claude/worktrees/
 .cgitsync/
 sshKeyGen.lgr
 .cgitsync/.memory

@@ -16,6 +16,8 @@ genkey = { cmd = "python -m sshKeyGen", description = "make, load, export and li
 # Release (orchestrator): bumps the version in every file that holds it. The script lives in the
 # private .dev mount, so a public-only checkout cannot cut a release.
 bump-version = "python .agent/.local/.dev/scripts/bump_version.py"
+# The owner commands an agent obeys here: --help lists them, --check fails when the list and the orders in CLAUDE.md differ.
+agentic = "python .agent/.local/.dev/scripts/agentic.py"
 
 [dependencies]
 python = "3.11.*"

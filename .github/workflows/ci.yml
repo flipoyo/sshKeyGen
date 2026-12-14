@@ -18,5 +18,8 @@ jobs:
       - uses: prefix-dev/setup-pixi@v0.11.3
         with:
           locked: false
+      - name: no gitlink in the tip (AgentConduct 4.5)
+        run: |
+          if git ls-tree -r HEAD | grep -q '^160000'; then git ls-tree -r HEAD | grep '^160000'; exit 1; fi
       - run: pixi run lint
       - run: pixi run test
