@@ -425,7 +425,7 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
         print(f"config  : {config} now sends {host} to this key")
     else:
         print(f"config  : {config} already has a 'Host {host}' entry; left unchanged.\n"
-              f"          To use this key there, set its IdentityFile line to {key_path}")
+              f"          To use this key there: genkey use {Path(key_path).name}")
         if address:  # the address goes to the terminal, never into a file
             print(f"          and its HostName line to {address}" + (f", its Port line to {port}" if port is not None else ""))
         _offer_switch(host, key_path.name, ssh_dir, fd)
@@ -511,7 +511,7 @@ def _where(args: argparse.Namespace) -> int:
     files = KeyGen.store_files(directory)
     print(f"store: {_tilde(directory)}")
     if not files:
-        print("none yet: no sealed file here. Make the first with: genkey create EMAIL --universal")
+        print("none yet: no sealed file here. Make the first with: genkey create --email EMAIL --universal")
         return 0
     ukeys = [f for f in files if f.kind == "ukey"]
     print(f"UniversalKeys: {len(ukeys)}")
@@ -575,7 +575,8 @@ def _use(args: argparse.Namespace) -> int:
         raise KeyGenError(f"cannot tell which Host {name} belongs to: give --host ALIAS")
     if not (ssh_dir / name).exists():
         if not args.email:
-            raise KeyGenError(f"{ssh_dir / name} does not exist: give --email to export {name} from your UniversalKey first")
+            raise KeyGenError(f"{ssh_dir / name} does not exist. To use a key you already have, give its name (see: genkey list --email E); "
+                f"to export {name} from your UniversalKey, give --email")
         master = _secret(MASTER_PROMPT, fd)
         kg = KeyGen(args.email, master)
         if not kg.universal_path().exists():

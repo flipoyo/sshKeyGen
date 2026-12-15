@@ -89,7 +89,7 @@ def test_where_without_a_folder_says_none_yet(capsys, tmp_path):
     code, out, err = run(capsys, ["where"])
     assert code == 0 and err == ""
     assert out.splitlines() == [f"store: {ukey_dir(tmp_path)}",
-                                "none yet: no sealed file here. Make the first with: genkey create EMAIL --universal"]
+                                "none yet: no sealed file here. Make the first with: genkey create --email EMAIL --universal"]
 
 
 def test_where_lists_every_file_and_the_wallet_copy(capsys, tmp_path):

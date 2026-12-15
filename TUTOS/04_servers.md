@@ -6,7 +6,7 @@
 **Why.** Nobody types or tracks an address; a stolen server opens one repository, not all.
 **Who.** You, on your laptop, then on the server.
 **How.** Name the server, log in, make a deploy key, register it, revoke it.
-**You need:** card 01. A key passphrase. **Time:** 10 minutes.
+**You need:** card 01, a key passphrase, plus card 05 if the address is in a git-crypt inventory. genkey must also be installed on the server. **Time:** 10 minutes.
 
 ```mermaid
 graph LR
@@ -25,7 +25,13 @@ pixi run genkey create --email me@example.org --server htb1 --hosts-file ../secr
 Use one line, not both. The second reads the address from an inventory: unlock it first
 (card 05). genkey writes no address into a tracked file.
 
-You should see: `Host htb1` added to `~/.ssh/config`, no address printed.
+You should see: `config  : ~/.ssh/config now sends htb1 to this key`, the public key, then
+`Add it to ~/.ssh/authorized_keys on htb1, e.g. with ssh-copy-id ...`. Without `--user`, ssh
+uses your local login name: add `--user LOGIN` when it differs.
+
+## Copy the public key to the server
+
+Run the `ssh-copy-id` line genkey printed, or the first `ssh htb1` fails with `Permission denied`.
 
 ## Log in
 
@@ -53,7 +59,7 @@ git clone git@github-repo:OWNER/REPO.git
 ```
 
 You should see: `Hi OWNER/REPO! You've successfully authenticated`. The alias is the
-`Host` genkey printed.
+`Host` genkey printed (e.g. `github-repo`).
 
 | | Account key (card 01) | Deploy key (this card) |
 | --- | --- | --- |

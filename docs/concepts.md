@@ -32,7 +32,7 @@ graph LR
 | key passphrase | 8+ characters | one key file in `~/.ssh`, on one machine | each time ssh loads that key |
 | master password | 16+ characters | your UniversalKey, the copy of all your universal keys | each time genkey opens the store |
 
-- Keep the master password in a password manager. With your e-mail, it brings your keys back.
+- Keep the master password in a separate entry from the files, or in memory. With your e-mail, it brings your keys back.
 - genkey refuses a master password that is too short, too common, or that contains your e-mail's name.
 - The two secrets must differ. genkey refuses a key passphrase equal to the master password:
   a stolen key file would then let someone guess the master password.

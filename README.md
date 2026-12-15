@@ -6,16 +6,16 @@ genkey creates the ssh key you need to use Git with GitHub, GitLab or Codeberg, 
 
 ```bash
 # 1. A key for this machine: asks for a key passphrase
-pixi run genkey --email you@example.org --git-provider github --host laptop
+pixi run genkey create --email you@example.org --git-provider github --host laptop
 
 # 2. A key for every machine: also asks for a master password, and keeps the key in your UniversalKey
 pixi run genkey --universal --email you@example.org --git-provider github --host laptop
 
 # For another ssh server, name it with --server instead of --git-provider
-pixi run genkey --email you@example.org --server myserver --user you --host laptop
+pixi run genkey create --email you@example.org --server myserver --user you --host laptop
 
 # On a server, for one private repository: a read-only deploy key (TUTOS/04_servers.md)
-pixi run genkey --email you@example.org --git-provider github --deploy-key OWNER/REPO --host myserver
+pixi run genkey create --email you@example.org --git-provider github --deploy-key OWNER/REPO --host myserver
 
 # Unlock a git-crypt repository from your sealed key, then lock it again (TUTOS/05_git_crypt.md)
 pixi run genkey crypt-unlock ../NAME --email you@example.org

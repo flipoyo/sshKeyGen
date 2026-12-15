@@ -22,19 +22,26 @@ graph LR
 pixi run genkey where
 ```
 
-You should see: `copy to your wallet:` then `<uid>.ukey` and `<uid>.crypt.ukey`. Never the `.bak`.
+You should see: `copy to your wallet:` then file names.
+Attach every file listed (just `<uid>.ukey` if you never used git-crypt, card 05).
+
+`ls ~/.cgs/.ukey` also shows `.bak` files: never attach them.
 
 ## 2. Fill the wallet entry
 
-Attach the two files `<uid>.ukey` and `<uid>.crypt.ukey`. In the note write the e-mail they open
-with and today's date. NEVER put the master password beside them: keep it in your memory, or in
+Attach the files step 1 listed. In the note write the e-mail they open with and today's date.
+
+Two e-mails mean two `.ukey` files and two entries: `where` does not say which file belongs to
+which e-mail, so note it now (test with `list --email E --file=PATH`).
+
+NEVER put the master password beside them: keep it in your memory, or in
 a separate entry under another lock. Never attach a `.bak`.
 
 ```bash
 ls -l ~/.cgs/.ukey
 ```
 
-You should see: the two files, mode `-rw-------`.
+You should see: your files, mode `-rw-------`.
 
 ## 3. Refresh after every addition
 
@@ -62,7 +69,8 @@ pixi run genkey list --email me@x.org --file=/path/from/wallet/UID.ukey
 pixi run genkey list --email me@x.org --file
 ```
 
-You should see: `file: <path>` and `opens: level 1, 3 key(s)`, then the keys.
+You should see: `file: <path>` and `opens: level N, K key(s)` (N = the file level, its size in
+[concepts](../docs/concepts.md); K = your keys), then the keys.
 With a PATH, it checks that copy. With no PATH, `--file` opens YOUR OWN `~/.cgs/.ukey/<uid>.ukey`.
 
 genkey stays outside the wallet. Later: a wallet connector may do steps 2 to 4 for you.

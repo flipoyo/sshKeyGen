@@ -2,7 +2,7 @@
 
 *Created: 2026-12-15*
 
-**What it is.** The first card: make an ssh key, register it on a forge, use it with Git.
+**What it is.** The first card: make an ssh key, register it on a forge (the site holding your repositories: GitHub, GitLab, Codeberg), use it with Git.
 **Why.** One key per machine, named and set up for you.
 **Who for.** Anyone with a terminal and genkey installed ([README](../README.md)).
 **You need.** Nothing before it. You type one secret: a key passphrase (8 characters or more).
@@ -19,10 +19,11 @@ graph LR
 ## Make the key
 
 ```bash
-pixi run genkey --email me@x.org --git-provider github --host laptop
+pixi run genkey create --email me@x.org --git-provider github --host laptop
 ```
 
-You should see: the line `ssh-ed25519 AAAA... me@x.org` and the page where to paste it.
+You should see: the line `ssh-ed25519 AAAA... me@x.org`, the page where to paste it, and
+`config  : ... now sends github.com to this key`.
 
 ## Register the public key
 
@@ -58,8 +59,9 @@ Never edit `~/.ssh/config`. Name the key; genkey changes the block and tests it.
 pixi run genkey use id_ed25519_github_laptop
 ```
 
-You should see: `authenticated as USER`. If the forge does not know the key, `use` prints
-the line to paste at its settings page: paste it, then run the same command again.
+You should see: `authenticated as USER`. On a first key: `Host github.com already uses NAME:
+nothing to change`, because `create` did it; use `use` later, for another key. If the forge
+does not know the key, `use` prints the line to paste: paste it, run the command again.
 
 ## Retire the key
 
@@ -76,7 +78,7 @@ You should see: `ssh-add -l` no longer lists it.
 
 | You see | Do |
 | --- | --- |
-| `Permission denied (publickey)` | `ssh -G github.com` shows the key ssh offers (`identityfile`). Run `pixi run genkey use NAME` with a key you registered |
+| `Permission denied (publickey)` | Register the `.pub` line on the forge first. After a reboot try `ssh-add`. NAME is the key file name, e.g. `id_ed25519_github_laptop` (see `genkey list --email E`): `pixi run genkey use NAME` |
 | `Host github.com uses ...` | Another key is in use: answer `y` to switch, or run `pixi run genkey use NAME` |
 | `an ssh key already exists` | The key is already in `~/.ssh`: nothing to make. Run `pixi run genkey use NAME` |
 

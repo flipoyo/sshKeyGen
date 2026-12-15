@@ -6,7 +6,7 @@
 **Why.** Each card is pictures, commands and what you should see; nothing else.
 **Who for.** Anyone who needs an ssh key or a git-crypt key. No ssh knowledge needed.
 **You need.** genkey installed ([README](../README.md)); every command runs as `pixi run genkey ...`.
-**Time.** 5 to 15 minutes a card.
+**Time.** 5 to 10 minutes a card.
 
 ## The big picture
 
@@ -25,7 +25,7 @@ graph LR
 | get one key for this machine and use it with Git | [01 first key](01_first_key.md) | 5 | a key passphrase |
 | have the same keys on every machine | [02 universal key](02_universal_key.md) | 10 | master password, key passphrase |
 | keep a copy that survives a lost laptop | [03 wallet](03_wallet.md) | 5 | master password |
-| log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | master password, key passphrase |
+| log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | key passphrase (card 05 too for a git-crypt inventory) |
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
 
 ## Where things live

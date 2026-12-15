@@ -841,7 +841,7 @@ class KeyGen:
         for entry in self._crypt_entries()[0]:
             if entry["name"] == name:
                 return b64decode(entry["key"])
-        raise KeyGenError(f"the crypt store holds no key named {name}")
+        raise KeyGenError(f"the crypt store holds no key named {name}; if this clone's origin differs from the one used to seal it, add --name OWNER/NAME")
 
     def crypt_add(self, name: str, key: bytes) -> Path:
         """Add a git-crypt key under ``name``, keeping one backup of the previous file (S5)."""
