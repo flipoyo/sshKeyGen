@@ -5,13 +5,13 @@
 ## Abstract — read this first
 
 **What this document is.** A reference for using an SSH key with GitHub and
-GitLab once `pixi run genkey` has made it (see [Tutorial 1](../TUTOS/01_key_for_this_machine.md)).
+GitLab once `pixi run genkey` has made it (see [card 01](../TUTOS/01_first_key.md)).
 
 **Why it exists.** It used to be the body of the README. It is reference
 material, not the quick start, so it lives here.
 
 **Who it is for.** Users who have a key and want to configure, debug or switch
-a repository to SSH. Start with [Tutorial 1](../TUTOS/01_key_for_this_machine.md) if you have no key yet.
+a repository to SSH. Start with [card 01](../TUTOS/01_first_key.md) if you have no key yet.
 
 ```mermaid
 graph LR
@@ -105,7 +105,8 @@ Welcome to GitLab, @<user>!
 ## SSH config
 
 `pixi run genkey` writes this block for you. Edit it by hand only for an existing
-entry genkey left unchanged, or for a server it does not know.
+entry genkey left unchanged, or for a server it does not know. To point a `Host` block at another
+key, run `pixi run genkey use NAME` instead of editing the file (servers: [card 04](../TUTOS/04_servers.md)).
 
 Create:
 
@@ -135,7 +136,7 @@ Host gitlab.com
 
 A server whose address you keep in an inventory (a file in a git-crypt repository), with its
 `Port`; the address is a documentation one, and it never goes into a tracked file
-([Tutorial 5](../TUTOS/05_unlock_a_git_crypt_repository.md)):
+([card 05](../TUTOS/05_git_crypt.md)):
 
 ```sshconfig
 Host htb1

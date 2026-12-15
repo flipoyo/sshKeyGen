@@ -1,0 +1,84 @@
+# Encrypted repositories
+
+*Created: 2026-12-15*
+
+**What.** Unlock a git-crypt repository with your master password, and lock it again.
+**Why.** The repository key is sealed like your ssh keys, never copied by hand.
+**Who.** You, once per repository, then every session.
+**How.** `crypt-init` or `crypt-add`, `crypt-unlock`, work, `crypt-lock`.
+**You need:** card 02, `git-crypt` installed, a master password. **Time:** 10 minutes.
+
+```mermaid
+graph LR
+    A["your repository<br/>YOU ARE HERE"] --> B["sealed file<br/>crypt.ukey"]
+    B --> C["unlocked<br/>files readable"]
+    C --> D["locked<br/>files encrypted"]
+```
+
+## Seal a new repository
+
+```bash
+pixi run genkey crypt-init ../NAME --email me@example.org
+```
+
+You should see: the name `OWNER/NAME` stored. The store is `~/.cgs/.ukey/<uid>.crypt.ukey`;
+`pixi run genkey where` shows it, and card 03 backs it up.
+
+## Seal one that is already encrypted
+
+```bash
+pixi run genkey crypt-add ../NAME --email me@example.org
+```
+
+Run it on a clone you unlocked by hand. You should see: the name stored.
+
+## Unlock
+
+```bash
+git clone git@github.com:OWNER/NAME.git ../NAME
+pixi run genkey crypt-unlock ../NAME --email me@example.org
+```
+
+You should see: a warning that the key stays in `.git/git-crypt/` until `crypt-lock`, then
+readable files.
+
+## Work, then lock
+
+```bash
+pixi run genkey crypt-lock ..
+```
+
+No password is asked. You should see: the repositories locked, then what remains on this
+machine. Status 1 means a tree with uncommitted changes was skipped: commit, run it again.
+
+## On a host
+
+```bash
+scp ~/.cgs/.ukey/<uid>.ukey ~/.cgs/.ukey/<uid>.crypt.ukey htb1:.cgs/.ukey/
+pixi run genkey load --email me@example.org
+pixi run genkey crypt-unlock ../NAME --email me@example.org
+pixi run genkey crypt-lock ~
+```
+
+Run the last three on the host. You should see: your keys in the agent, then the files
+encrypted again. What a session leaves:
+
+| What | After `crypt-lock` | To remove it |
+| --- | --- | --- |
+| The two sealed files in `~/.cgs/.ukey/` | stay | `rm ~/.cgs/.ukey/<uid>.*` |
+| The key in `.git/git-crypt/` | gone | `crypt-lock` |
+| The decrypted files | encrypted again | `crypt-lock` |
+| A tree with uncommitted changes | still unlocked, named | commit, `crypt-lock` |
+| The ssh keys in the agent | until their lifetime ends | `ssh-add -D` |
+
+## If it fails
+
+| Message | What to do |
+| --- | --- |
+| `no origin` | add `--name OWNER/NAME` |
+| `already holds` | the name is stored: use `crypt-unlock` |
+| `does not open` | check the e-mail and master password, or restore the file (card 03) |
+
+## Next
+
+Back to the map: [TUTOS/README.md](README.md). Why it is safe: [docs/concepts.md](../docs/concepts.md).

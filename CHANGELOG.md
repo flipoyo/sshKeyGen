@@ -3,6 +3,36 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 1.2.0
+
+- The tutorials are rewritten as five short cards, and the explanations move to
+  [docs/concepts.md](docs/concepts.md) (the two secrets, why it is safe, its limits, the levels of
+  a UniversalKey, scripts with `--password-fd`). Where each old tutorial went:
+  - 01 (a key for this machine) to card 01, `01_first_key.md`.
+  - 02 (a key for every machine) and 03 (make a key universal) to card 02, `02_universal_key.md`.
+    The wallet, the copy of your sealed file, is new: card 03, `03_wallet.md`.
+  - 04 (a deploy key on a server) to card 04, `04_servers.md`.
+  - 05 (git-crypt) parts 1 to 3 to card 05, `05_git_crypt.md`; part 4, the server block from an
+    inventory, to card 04.
+  The old files are deleted.
+- New commands: `genkey where` (which sealed files you have and what to copy to your wallet),
+  `genkey use NAME` (point a forge or server `Host` block to a key, then test it),
+  `genkey list --public` (the public line of each key, to paste on a forge) and
+  `genkey list --file [PATH]` (open a given copy, a restored one for example; with no PATH, your own
+  UniversalKey).
+- The new-store guard: `create --universal` and `make-universal` ask before starting a second
+  UniversalKey from another e-mail or master password, and refuse under `--password-fd` unless
+  `--new-store` is given.
+- `export` checks the key file and the `Host` block before it asks any secret.
+- `genkey list` adds three columns after the fingerprint: `SSH` (the key is in `~/.ssh`), `ALIAS` (the
+  `Host` that uses it, or `!<alias>` when the provider block names another key) and `AGENT` (loaded).
+- `create`, `export` and `make-universal` offer to switch a provider `Host` block that names another
+  key (`[y/N]`); under `--password-fd` or with no terminal they ask nothing and print the `genkey use`
+  command. The change is only the `IdentityFile` line, with `IdentitiesOnly yes`, after a backup
+  `config.bak`; `HostName`, `Port` and `User` are never changed.
+- Nothing breaks: no command or option is removed, and no sealed file, derivation string or key name
+  changes. An older sealed file opens as before.
+
 ## 1.1.0
 
 - git-crypt keys: `genkey crypt-init`, `crypt-add` and `crypt-unlock` keep each repository's

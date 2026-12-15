@@ -1,4 +1,4 @@
-# genkey v1.1.0
+# genkey v1.2.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -14,10 +14,10 @@ pixi run genkey --universal --email you@example.org --git-provider github --host
 # For another ssh server, name it with --server instead of --git-provider
 pixi run genkey --email you@example.org --server myserver --user you --host laptop
 
-# On a server, for one private repository: a read-only deploy key (TUTOS/04)
+# On a server, for one private repository: a read-only deploy key (TUTOS/04_servers.md)
 pixi run genkey --email you@example.org --git-provider github --deploy-key OWNER/REPO --host myserver
 
-# Unlock a git-crypt repository from your sealed key, then lock it again (TUTOS/05)
+# Unlock a git-crypt repository from your sealed key, then lock it again (TUTOS/05_git_crypt.md)
 pixi run genkey crypt-unlock ../NAME --email you@example.org
 pixi run genkey crypt-lock ..
 ```
@@ -40,14 +40,20 @@ cd sshKeyGen
 
 ## Tutorials
 
-Every step is in [TUTOS/](TUTOS/README.md). Start with the first one.
+Five short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
 
-1. [A key for this machine](TUTOS/01_key_for_this_machine.md): make, register and test a key.
-2. [A key for every machine](TUTOS/02_key_for_every_machine.md): the master password and the UniversalKey.
-3. [Make an existing key universal](TUTOS/03_make_a_key_universal.md): move a key into the UniversalKey.
-4. [A deploy key on a server](TUTOS/04_deploy_key_on_a_server.md): a read-only key for one repository.
-5. [Unlock a git-crypt repository](TUTOS/05_unlock_a_git_crypt_repository.md): keep its key sealed, unlock, lock.
+1. [A first key](TUTOS/01_first_key.md): make, register and test a key.
+2. [A universal key](TUTOS/02_universal_key.md): the master password and the UniversalKey.
+3. [The wallet](TUTOS/03_wallet.md): keep a copy of your sealed file, and restore it.
+4. [Servers](TUTOS/04_servers.md): a server by name, and a deploy key for one repository.
+5. [git-crypt](TUTOS/05_git_crypt.md): keep a repository's key sealed, unlock, lock.
 
+Two lines you may be looking for:
+
+- **Where is my UniversalKey?** `pixi run genkey where` names the sealed files and what to copy to your wallet.
+- **Point a forge to a key.** `pixi run genkey use NAME` changes which key `github.com` (or a server) uses, then tests it.
+
+Why it is safe, and where it stops: [docs/concepts.md](docs/concepts.md).
 For ssh and Git themselves, see [docs/ssh-git-guide.md](docs/ssh-git-guide.md).
 
 ## How it is built
