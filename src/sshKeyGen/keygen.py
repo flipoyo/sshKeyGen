@@ -350,6 +350,123 @@ def _read_key_file(path: str | Path) -> bytes:
     return path.read_bytes()
 
 
+# --- the ssh config: read-only parsing and the one edit genkey use makes (AdditionalSpecs 2.1) ----------
+
+_MATCH_LINE = re.compile(r"^\s*match\s", re.IGNORECASE)
+_IDENTITY_LINE = re.compile(r"^(\s*)identityfile(\s*=\s*|\s+)(.*?)\s*$", re.IGNORECASE)
+_IDENTITIES_ONLY_LINE = re.compile(r"^\s*identitiesonly(\s|=|$)", re.IGNORECASE)
+_AGENT_ENV = "SSH_AUTH_SOCK"
+
+
+@dataclass(frozen=True, slots=True)
+class StoreFile:
+    """One sealed file of the store folder, read without any secret (``KeyGen.store_files``).
+
+    ``kind`` is ``"ukey"`` (a UniversalKey), ``"crypt"`` (the crypt store) or ``"bak"`` (a backup);
+    ``size`` is in bytes, ``mode`` the permission bits (e.g. ``0o600``), ``mtime`` seconds since the epoch.
+    """
+
+    path: Path
+    kind: str
+    size: int
+    mode: int
+    mtime: float
+
+
+@dataclass(frozen=True, slots=True)
+class UseReport:
+    """What ``KeyGen.use_key`` did: the ``Host`` alias, the config, the lines before and after, the backup and the test.
+
+    ``test`` is ``"authenticated"``, ``"unknown-key"``, ``"offline"``, ``"server"`` or ``"skipped"``;
+    ``account`` is the forge account read from the forge's reply (empty otherwise). ``backup`` is None
+    when nothing was backed up (a block appended, or nothing changed).
+    """
+
+    host: str
+    config_path: Path
+    before: str
+    after: str
+    changed: bool
+    backup: Path | None
+    test: str
+    account: str
+
+
+def _run_ssh(command: list[str]) -> tuple[int, str]:
+    """Run ssh and return its status and its output (stdout and stderr together). Replaceable: ``KeyGen.ssh_runner``."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=40, check=False,
+                                stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return 127, "ssh was not found on PATH"
+    except subprocess.TimeoutExpired:
+        return 255, "Connection timed out"
+    return result.returncode, (result.stdout or "") + (result.stderr or "")
+
+
+def _read_config(path: Path) -> str:
+    return path.read_bytes().decode("utf-8", errors="surrogateescape") if path.is_file() else ""
+
+
+def _norm_path(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        value = value[1:-1]
+    return os.path.normpath(os.path.expanduser(value))
+
+
+def _config_blocks(lines: list[str]) -> list[tuple[int, int, list[str]]]:
+    """The ``Host`` blocks of an ssh config as (first line, end line exclusive, host tokens)."""
+    blocks: list[tuple[int, int, list[str]]] = []
+    start: int | None = None
+    tokens: list[str] = []
+    for index, line in enumerate(lines):
+        match = _HOST_LINE.match(line)
+        if match or _MATCH_LINE.match(line):
+            if start is not None:
+                blocks.append((start, index, tokens))
+            start, tokens = index, (match.group(1).split() if match else [])
+    if start is not None:
+        blocks.append((start, len(lines), tokens))
+    return blocks
+
+
+def _block_for(lines: list[str], host: str) -> tuple[int, int] | None:
+    for start, end, tokens in _config_blocks(lines):
+        if host.lower() in (token.lower() for token in tokens):
+            return start, end
+    return None
+
+
+def _identity_values(lines: list[str]) -> list[str]:
+    return [m.group(3) for line in lines if (m := _IDENTITY_LINE.match(line.rstrip("\r\n")))]
+
+
+def _inside_work_tree_or_link(path: Path) -> str:
+    """Why genkey must not write ``path``, or ''."""
+    if path.is_symlink():
+        return f"{path} is a symbolic link"
+    if inside_git_worktree(path.parent):
+        return f"{path} sits inside a git work tree"
+    return ""
+
+
+def _lines(text: str) -> list[str]:
+    """Lines with their endings kept (only ``\\n`` splits, so a lone ``\\r`` or form feed stays inside a line)."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
+def _append_block(path: Path, block: str) -> None:
+    """Append a ``Host`` block to the config, as ``add_ssh_config`` does (mode 600)."""
+    existing = _read_config(path)
+    separator = "" if not existing else "\n" if existing.endswith("\n") else "\n\n"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8", errors="surrogateescape") as handle:
+        handle.write(separator + block)
+    os.chmod(path, 0o600)
+
+
 class KeyGen:
     """A user's identity and everything made from it.
 
@@ -744,3 +861,226 @@ class KeyGen:
     def find(self, name: str | None = None, path: str | Path | None = None) -> list[SshKey]:
         keys = self.universal_keys(path)
         return [k for k in keys if name is None or k.repo == name]
+
+    # --- where the sealed files are, and where the ssh config points (AdditionalSpecs 2.1) ---------
+
+    @staticmethod
+    def store_files(directory: Path | None = None) -> list[StoreFile]:
+        """The sealed files of ``~/.cgs/.ukey`` (or ``$ATCGS_UKEYS``, or ``directory``), sorted by name. No secret.
+
+        ``[]`` when the folder does not exist. Only ``*.ukey`` (kind ``ukey``), ``*.crypt.ukey`` (``crypt``)
+        and ``*.bak`` (``bak``) are listed; nothing is read but the files' metadata.
+        """
+        if directory is None:
+            base = os.environ.get(UNIVERSAL_KEY_DIR_ENV)
+            directory = Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR
+        directory = Path(directory)
+        if not directory.is_dir():
+            return []
+        found: list[StoreFile] = []
+        for path in sorted(directory.iterdir(), key=lambda p: p.name):
+            if path.name.endswith(CRYPT_SUFFIX):
+                kind = "crypt"
+            elif path.name.endswith(UNIVERSAL_KEY_SUFFIX):
+                kind = "ukey"
+            elif path.name.endswith(".bak"):
+                kind = "bak"
+            else:
+                continue
+            if not path.is_file():
+                continue
+            info = path.stat()
+            found.append(StoreFile(path, kind, info.st_size, info.st_mode & 0o777, info.st_mtime))
+        return found
+
+    @staticmethod
+    def config_identities(config_path: str | Path) -> list[tuple[str, list[str]]]:
+        """Each ``Host`` block of an ssh config as (its first alias without a wildcard, its IdentityFile paths).
+
+        Paths are normalised (``~`` expanded, quotes removed). A block with only wildcard names is skipped.
+        Read-only; a missing config gives ``[]``.
+        """
+        lines = _lines(_read_config(Path(config_path).expanduser()))
+        found = []
+        for start, end, tokens in _config_blocks(lines):
+            alias = next((t for t in tokens if not any(c in t for c in "*?!")), "")
+            if alias:
+                found.append((alias, [_norm_path(v) for v in _identity_values(lines[start:end])]))
+        return found
+
+    @classmethod
+    def host_identity_files(cls, config_path: str | Path, host: str) -> list[str]:
+        """The normalised IdentityFile paths of the first ``Host`` block naming ``host``; ``[]`` if none."""
+        lines = _lines(_read_config(Path(config_path).expanduser()))
+        block = _block_for(lines, host)
+        return [_norm_path(v) for v in _identity_values(lines[block[0]:block[1]])] if block else []
+
+    @classmethod
+    def alias_of(cls, name: str, ssh_dir: str | Path | None = None,
+                 config_path: str | Path | None = None) -> str:
+        """The ``Host`` alias key ``name`` belongs to, or '' when it cannot be told.
+
+        In order: a block that already names the key; for a provider's key, the deploy alias
+        (``github-<repo>``) when that block exists, else the provider's host (``github.com``); for any
+        other key, the server named in it when a block of that name exists.
+        """
+        directory = Path(ssh_dir).expanduser() if ssh_dir else Path.home() / ".ssh"
+        config = Path(config_path).expanduser() if config_path else directory / "config"
+        mine = _norm_path(str(directory / name))
+        known = cls.config_identities(config)
+        for alias, paths in known:
+            if mine in paths:
+                return alias
+        names = {alias.lower() for alias, _ in known}
+        parts = name.split("_")
+        platform = cls.platform_of(name)
+        if platform:
+            deploy = f"{platform}-{parts[-1].lower()}"
+            return deploy if len(parts) >= 5 and deploy in names else PLATFORMS[platform][0]
+        if len(parts) >= 3 and parts[2].lower() in names:
+            return parts[2]
+        return ""
+
+    @staticmethod
+    def agent_blobs(env: Mapping[str, str] | None = None) -> set[str]:
+        """The base64 body of every public key the ssh-agent holds (``ssh-add -L``); empty without an agent."""
+        env = os.environ if env is None else env
+        if not env.get(_AGENT_ENV) or not shutil.which("ssh-add"):
+            return set()
+        result = subprocess.run(["ssh-add", "-L"], capture_output=True, text=True, check=False,
+                                env={**os.environ, _AGENT_ENV: env[_AGENT_ENV]})
+        if result.returncode != 0:
+            return set()
+        return {parts[1] for line in result.stdout.splitlines() if len(parts := line.split()) >= 2}
+
+    # --- genkey use: point one Host block to one key -----------------------------------------------
+
+    ssh_runner = staticmethod(_run_ssh)  # replaceable: tests put a fake ssh here; (command) -> (status, output)
+
+    @staticmethod
+    def set_identity_file(config_path: str | Path, host: str, key_path: str | Path) -> tuple[str, str]:
+        """In the first ``Host`` block naming ``host``, replace every IdentityFile line by one, and add IdentitiesOnly.
+
+        The one line takes the first one's place and indentation; ``    IdentitiesOnly yes`` follows it when
+        the block has no IdentitiesOnly line. The write is atomic (0600), every other byte stays, line
+        endings included. Returns ``(before, after)``, the replaced lines and the new ones joined by ``\\n``
+        (``before`` is empty when the block had no IdentityFile). ``KeyGenError``, nothing written: no such
+        block, a config that is a symbolic link or sits in a git work tree, a double quote in ``key_path``.
+        No backup is made here: that is ``use_key``'s.
+        """
+        path = Path(config_path).expanduser()
+        if '"' in str(key_path):
+            raise KeyGenError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
+        reason = _inside_work_tree_or_link(path)
+        if reason:
+            raise KeyGenError(f"{reason}, so genkey writes nothing there")
+        lines = _lines(_read_config(path))
+        block = _block_for(lines, host)
+        if block is None:
+            raise KeyGenError(f"there is no Host {host} block in {path}")
+        start, end = block
+        eol = "\r\n" if lines[start].endswith("\r\n") else "\n"
+        identity_at = [i for i in range(start, end) if _IDENTITY_LINE.match(lines[i].rstrip("\r\n"))]
+        add_only = not any(_IDENTITIES_ONLY_LINE.match(lines[i]) for i in range(start + 1, end))
+        if identity_at:
+            first = identity_at[0]
+            indent = _IDENTITY_LINE.match(lines[first].rstrip("\r\n")).group(1)  # type: ignore[union-attr]
+            ending = lines[first][len(lines[first].rstrip("\r\n")):]
+            before = "\n".join(lines[i].rstrip("\r\n") for i in identity_at)
+            new = [f'{indent}IdentityFile "{key_path}"' + (eol if add_only else ending)]
+            if add_only:
+                new.append(f"{indent}IdentitiesOnly yes{ending}")
+            replacement = {first: new, **{i: [] for i in identity_at[1:]}}
+            out = [piece for i, line in enumerate(lines) for piece in replacement.get(i, [line])]
+        else:
+            before = ""
+            last = max((i for i in range(start, end) if lines[i].strip()), default=start)
+            body = next((lines[i] for i in range(start + 1, end) if lines[i].strip()), "    ")
+            indent = body[:len(body) - len(body.lstrip())] or "    "
+            new = [f'{indent}IdentityFile "{key_path}"{eol}']
+            if add_only:
+                new.append(f"{indent}IdentitiesOnly yes{eol}")
+            head = lines[:last + 1]
+            if not head[-1].endswith("\n"):
+                head[-1] += eol
+            out = head + new + lines[last + 1:]
+        after = "\n".join(line.rstrip("\r\n") for line in new)
+        _write_private(path, "".join(out).encode("utf-8", errors="surrogateescape"), replace=True)
+        os.chmod(path, 0o600)
+        return before, after
+
+    @classmethod
+    def use_key(cls, name: str, *, host: str = "", ssh_dir: str | Path | None = None,
+                config_path: str | Path | None = None, test: bool = True) -> UseReport:
+        """Make the ``Host`` alias use the key ``name`` of ``ssh_dir`` (the logic of ``genkey use``, after the export).
+
+        Finds the alias (``host``, else ``alias_of``); with no block for it, appends genkey's block; with a
+        block that already names this key, changes nothing; otherwise backs up the config to ``config.bak``
+        (0600) and changes only the IdentityFile line (``set_identity_file``). Refuses, writing nothing, a
+        config that is a symbolic link or sits in a git work tree. Then tests, unless ``test`` is False.
+        """
+        _part(name, "key name")
+        directory = Path(ssh_dir).expanduser() if ssh_dir else Path.home() / ".ssh"
+        config = Path(config_path).expanduser() if config_path else directory / "config"
+        key_path = directory / name
+        if not key_path.is_file():
+            raise KeyGenError(f"{key_path} does not exist: export {name} first")
+        alias = host or cls.alias_of(name, directory, config)
+        if not alias:
+            raise KeyGenError(f"cannot tell which Host {name} belongs to: give --host ALIAS")
+        _part(alias, "host")
+        platform = cls.platform_of(name)
+        line = f'    IdentityFile "{key_path}"'
+        lines = _lines(_read_config(config))
+        block = _block_for(lines, alias)
+        backup: Path | None = None
+        if block is None:
+            if platform and alias.lower() == PLATFORMS[platform][0]:
+                text = cls.ssh_config(platform, key_path)
+            elif platform:
+                text = (f"Host {alias}\n    HostName {PLATFORMS[platform][0]}\n    User git\n"
+                        f"{line}\n    IdentitiesOnly yes\n")
+            else:
+                text = cls.ssh_config("", key_path, alias)
+            reason = _inside_work_tree_or_link(config)
+            if reason:
+                raise KeyGenError(f"{reason}, so genkey writes nothing there. "
+                                  f"Paste this block into your ssh config by hand:\n\n{text}")
+            _append_block(config, text)
+            before, after, changed = "", line, True
+        else:
+            found = _identity_values(lines[block[0]:block[1]])
+            if len(found) == 1 and _norm_path(found[0]) == _norm_path(str(key_path)):
+                before = after = next(ln.rstrip("\r\n") for ln in lines[block[0]:block[1]]
+                                      if _IDENTITY_LINE.match(ln.rstrip("\r\n")))
+                changed = False
+            else:
+                reason = _inside_work_tree_or_link(config)
+                if reason:
+                    raise KeyGenError(f"{reason}, so genkey writes nothing there. "
+                                      f"Set this in the Host {alias} block by hand:\n{line}\n    IdentitiesOnly yes")
+                backup = config.with_name(config.name + ".bak")
+                _write_private(backup, config.read_bytes(), replace=True)
+                before, after = cls.set_identity_file(config, alias, key_path)
+                changed = True
+        outcome, account = "skipped", ""
+        if test and not platform:
+            outcome = "server"
+        elif test:
+            outcome, account = cls._test_forge(alias, config if config_path else None)
+        return UseReport(alias, config, before, after, changed, backup, outcome, account)
+
+    @classmethod
+    def _test_forge(cls, alias: str, config: Path | None) -> tuple[str, str]:
+        """``ssh -T`` through the alias: (outcome, account). The account is read from the forge's reply."""
+        command = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        if config is not None and config != Path.home() / ".ssh" / "config":
+            command += ["-F", str(config)]
+        status, output = cls.ssh_runner([*command, alias])
+        if "permission denied" in output.lower():
+            return "unknown-key", ""
+        found = (re.search(r"Hi (?:there, )?@?([A-Za-z0-9][A-Za-z0-9._-]*)!", output)
+                 or re.search(r"Welcome to GitLab, @?([A-Za-z0-9][A-Za-z0-9._-]*)!", output))
+        if found or "successfully authenticated" in output or status == 0:
+            return "authenticated", found.group(1) if found else ""
+        return "offline", ""

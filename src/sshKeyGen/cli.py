@@ -11,7 +11,11 @@ No logic lives here (ticket, section 3). Every field has a name:
     genkey load --email me@x.org [--name NAME]                 put UniversalKey keys in the agent, nothing on disk
     genkey export --email me@x.org --name NAME                 write a UniversalKey key to ~/.ssh
     genkey passphrase --email me@x.org                         print the derived key-file passphrase
-    genkey list --email me@x.org                               list the UniversalKey's keys and the git-crypt names
+    genkey list --email me@x.org [--public] [--file [PATH]]    list the UniversalKey's keys and the git-crypt names;
+                                                               --public: the public lines to paste; --file [PATH]: open a
+                                                               copy (with no PATH, your own ~/.cgs/.ukey/<uid>.ukey)
+    genkey where [--since YYYY-MM-DD]                          the sealed files, and which to copy to your wallet (no password)
+    genkey use NAME [--host ALIAS] [--no-test]                 make a Host of ~/.ssh/config use the key NAME, then test it
     genkey create --email me@x.org --server htb1 --hosts-file secrets/hosts.toml --host laptop
                                                                the Host block takes address, port and login from the inventory
     genkey create --email me@x.org --server htb1 --address 192.0.2.10 [--port 22] --host laptop
@@ -47,6 +51,7 @@ is never an argument and never an environment value (S6).
 from __future__ import annotations
 
 import argparse
+import datetime
 import getpass
 import os
 import re
@@ -58,21 +63,48 @@ from sshKeyGen.gitcrypt import GitCrypt
 from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
     PLATFORMS,
+    UNIVERSAL_KEY_DIR,
+    UNIVERSAL_KEY_DIR_ENV,
     KeyGen,
     KeyGenError,
+    UseReport,
     __version__,
     check_key_passphrase,
     check_not_master_password,
     check_repo,
     check_user,
+    inside_git_worktree,
 )
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
-COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "crypt-lock", *CRYPT_COMMANDS}
+COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
+            *CRYPT_COMMANDS}
 TOP_LEVEL = {"-h", "--help", "--version"}
 MASTER_PROMPT = "Master password (16+ characters): "
 KEY_PROMPT = "Key passphrase (8+ characters): "
 _ADDRESS = re.compile(r"[A-Za-z0-9.:][A-Za-z0-9.:-]{0,252}")  # AdditionalSpecs 1.1: no leading '-', no space, no quote
+
+
+NEW_STORE_PROMPT = ("No UniversalKey opens with this e-mail and master password; {n} other(s) exist in {directory}. "
+                    "A different e-mail or master password starts a new one. Start a new UniversalKey? [y/N] ")
+
+
+def _interactive() -> bool:
+    """Whether a person can answer a question: standard input is a terminal."""
+    return sys.stdin.isatty()
+
+
+def _tilde(path: Path) -> str:
+    """A path printed with ``~`` for the home folder."""
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + os.sep) else text
+
+
+def _yes(prompt: str) -> bool:
+    try:
+        return input(prompt).strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
 
 
 def _fd_line(fd: int) -> str:
@@ -105,6 +137,17 @@ def _own_passphrase(fd: int | None, master: str | None = None) -> str:
     if getpass.getpass("Again: ") != first:
         raise KeyGenError("the two entries differ")
     return first
+
+
+NEW_STORE_HELP = ("start a new UniversalKey without asking, when this e-mail and master password open none "
+                  "but others exist (needed with --password-fd)")
+
+
+def _since(text: str) -> datetime.date:
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date YYYY-MM-DD: {text!r}") from None
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -154,8 +197,10 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--no-export", action="store_true", help="UniversalKey only; write nothing to ~/.ssh (implies --universal)")
     c.add_argument("--no-agent", action="store_true", help="do not load the key into the ssh-agent")
     c.add_argument("--no-config", action="store_true", help="do not add the Host block to ~/.ssh/config")
+    c.add_argument("--new-store", action="store_true", help=NEW_STORE_HELP)
     mu = sub.add_parser("make-universal", help="put an existing ~/.ssh key in your UniversalKey; the file is unchanged")
     common(mu)
+    mu.add_argument("--new-store", action="store_true", help=NEW_STORE_HELP)
     field(mu, "name", "the key file in ~/.ssh, e.g. id_ed25519_github_laptop (required)")
     ld = sub.add_parser("load", help="load UniversalKey keys into the ssh-agent; nothing is written to disk")
     common(ld)
@@ -170,6 +215,26 @@ def _parser() -> argparse.ArgumentParser:
     common(ps)
     ls = sub.add_parser("list", help="list the UniversalKey's keys and the git-crypt names")
     common(ls)
+    ls.add_argument("--public", action="store_true",
+                    help="print only the public line of each key, ready to paste on a forge (no crypt names)")
+    ls.add_argument("--file", nargs="?", const="", default=None, metavar="PATH",
+                    help="open this UniversalKey file; with no PATH, your own ~/.cgs/.ukey/<uid>.ukey "
+                         "(give the e-mail before it, or write --file=PATH)")
+    wh = sub.add_parser("where", help="list the sealed files and say which to copy to your wallet (asks no password)")
+    wh.add_argument("--since", type=_since, default=None, metavar="YYYY-MM-DD",
+                    help="copy only the files changed on or after this date (default: all)")
+    us = sub.add_parser("use", help="make a Host of ~/.ssh/config use the key NAME: changes only its IdentityFile line")
+    us.add_argument("name", nargs="?", metavar="NAME", help=argparse.SUPPRESS)
+    us.add_argument("--name", dest="name_opt", metavar="NAME", help="the key, e.g. id_ed25519_github_laptop (required)")
+    us.add_argument("--email", dest="email_opt", metavar="EMAIL",
+                    help="your login; needed only when the key is not yet in ~/.ssh and must be exported first")
+    us.add_argument("--password-fd", type=int, metavar="N",
+                    help="read secrets from file descriptor N (only to export the key first)")
+    us.add_argument("--ssh-dir", metavar="DIR", help="default: ~/.ssh")
+    us.add_argument("--host", dest="host_alias", metavar="ALIAS",
+                    help="the Host alias to change (default: told from the key name)")
+    us.add_argument("--no-test", action="store_true", help="do not test the key with ssh -T afterwards")
+    passphrase_choice(us)
     crypt_help = {
         "crypt-init": "git-crypt init in REPO, then keep its key under your master password",
         "crypt-add": "keep the key of a repository already unlocked, under your master password",
@@ -201,8 +266,12 @@ def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str,
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command == "crypt-lock":
+    if args.command in {"crypt-lock", "where"}:
         return args  # no e-mail, no password
+    if args.command == "use":
+        _merge(parser, args, "email", required=False)
+        _merge(parser, args, "name", required=True)
+        return args
     _merge(parser, args, "email", required=True)
     if args.command in CRYPT_COMMANDS:
         if args.repo_name is not None:
@@ -277,6 +346,8 @@ def _create(args: argparse.Namespace) -> int:
         raise KeyGenError(f"an ssh key already exists: {ssh_dir / key.repo}")  # checked before the UniversalKey changes
     master = _new_secret(MASTER_PROMPT, fd) if universal else None
     kg = KeyGen(args.email, master) if master is not None else None
+    if kg is not None:
+        _guard_new_store(kg, fd, args.new_store)
     own = None if args.no_export or args.derived_passphrase else _own_passphrase(fd, master)
     if kg is not None:
         print(f"UNIVKEY : {kg.universal_add(key)}")
@@ -289,7 +360,7 @@ def _create(args: argparse.Namespace) -> int:
         print("agent   : loaded")
     if path and (args.git_provider or args.server) and not args.no_config:
         _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key,
-                address=args.address, port=args.port)
+                address=args.address, port=args.port, fd=fd)
     elif path and not (args.git_provider or args.server):
         try:
             print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
@@ -308,8 +379,40 @@ def _create(args: argparse.Namespace) -> int:
     return 0
 
 
+def _guard_new_store(kg: KeyGen, fd: int | None, new_store: bool) -> None:
+    """Before anything is written: other UniversalKeys exist and this e-mail and password open none, so ask."""
+    target = kg.universal_path()
+    if new_store or target.exists():
+        return
+    others = [f for f in KeyGen.store_files(target.parent) if f.kind == "ukey"]
+    if not others:
+        return
+    if fd is not None:
+        raise KeyGenError(f"no UniversalKey opens with this e-mail and master password; {len(others)} other(s) exist. "
+                          "Nothing written. To start a new one on purpose, add --new-store")
+    if not _interactive() or not _yes(NEW_STORE_PROMPT.format(n=len(others), directory=_tilde(target.parent))):
+        raise KeyGenError("nothing written")
+
+
+def _offer_switch(alias: str, name: str, ssh_dir: Path, fd: int | None) -> None:
+    """The provider's Host block names another key: offer ``genkey use``, or say how (no question under --password-fd)."""
+    mine = os.path.normpath(str(ssh_dir / name))
+    named = KeyGen.host_identity_files(ssh_dir / "config", alias)
+    if not named or mine in named:
+        return
+    other = os.path.basename(named[0])
+    if fd is not None or not _interactive():
+        print(f"Host {alias} uses {other}; to switch it: genkey use {name}")
+        return
+    if _yes(f"Host {alias} uses {other}. Switch it to this key? [y/N] "):
+        try:
+            _print_use(KeyGen.use_key(name, host=alias, ssh_dir=ssh_dir), name, ssh_dir)
+        except KeyGenError as error:
+            print(f"genkey: {error}", file=sys.stderr)
+
+
 def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "",
-            *, address: str = "", port: int | None = None) -> None:
+            *, address: str = "", port: int | None = None, fd: int | None = None) -> None:
     extra = {"address": address, "port": port} if address else {}  # without them, the call is 1.0.0's
     try:
         config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user,
@@ -325,6 +428,7 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
               f"          To use this key there, set its IdentityFile line to {key_path}")
         if address:  # the address goes to the terminal, never into a file
             print(f"          and its HostName line to {address}" + (f", its Port line to {port}" if port is not None else ""))
+        _offer_switch(host, key_path.name, ssh_dir, fd)
 
 
 def _make_universal(args: argparse.Namespace) -> int:
@@ -335,6 +439,7 @@ def _make_universal(args: argparse.Namespace) -> int:
     encrypted = KeyGen.key_file_is_encrypted(path)  # refuses a missing or foreign file before any prompt
     master = _new_secret(MASTER_PROMPT, fd)
     kg = KeyGen(args.email, master)
+    _guard_new_store(kg, fd, args.new_store)
     passphrase = _secret(KEY_PROMPT.replace("(8+ characters)", "of this key file"), fd) if encrypted else None
     key = KeyGen.read_key(path, passphrase)
     try:
@@ -344,21 +449,156 @@ def _make_universal(args: argparse.Namespace) -> int:
     print(f"UNIVKEY : {kg.universal_add(key)}")
     print(f"{key.repo} is now universal: use it on any machine with  genkey export  or  genkey load.")
     print(f"Its file {path} is unchanged.")
+    platform = KeyGen.platform_of(key.repo)
+    if platform:
+        _offer_switch(PLATFORMS[platform][0], key.repo, ssh_dir, fd)
     return 0
 
 
-def _list(kg: KeyGen) -> int:
-    """The UniversalKey's keys, then the names in the crypt store (``<name>\\tgit-crypt``)."""
-    has_crypt = kg.crypt_path().exists()
-    if not kg.universal_path().exists() and not has_crypt:
-        raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
-    if kg.universal_path().exists():
-        for key in kg.universal_keys():
-            print(f"{key.repo}\t{key.fingerprint}")
-    if has_crypt:
-        for name in kg.crypt_names():
-            print(f"{name}\tgit-crypt")
+def _list(kg: KeyGen, args: argparse.Namespace) -> int:
+    """The UniversalKey's keys, then the names in the crypt store (``<name>\\tgit-crypt``).
+
+    A key line is ``NAME FINGERPRINT SSH ALIAS AGENT``, tab-separated; ``--public`` prints the public lines instead.
+    """
+    header: list[str] = []
+    if args.file is not None:  # one given copy, or the user's own file: nothing else is read, nothing written
+        path = Path(args.file).expanduser() if args.file else kg.universal_path()
+        if not path.is_file():
+            raise KeyGenError(f"no UniversalKey file: {path}")
+        try:
+            sealed = path.read_bytes()
+            keys, level = kg.universal_open(sealed), kg.universal_level(sealed)
+        except (KeyGenError, ValueError, KeyError, TypeError):
+            raise KeyGenError(f"{path} does not open with this e-mail and master password") from None
+        header, names = [f"file: {path}", f"opens: level {level}, {len(keys)} key(s)"], []
+    else:
+        has_crypt = kg.crypt_path().exists()
+        if not kg.universal_path().exists() and not has_crypt:
+            raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
+        keys = kg.universal_keys() if kg.universal_path().exists() else []
+        names = kg.crypt_names() if has_crypt and not args.public else []
+    if args.public:
+        for line in header:
+            print(line, file=sys.stderr)  # stdout stays one public line per key
+        for key in keys:
+            print(f"{key.public} {kg.login}")  # exactly what export writes to ~/.ssh/NAME.pub
+        return 0
+    for line in header:
+        print(line)
+    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
+    hosts = KeyGen.config_identities(ssh_dir / "config")
+    loaded = KeyGen.agent_blobs()
+    for key in keys:
+        mine = os.path.normpath(str(ssh_dir / key.repo))
+        alias = next((host for host, paths in hosts if mine in paths), "-")
+        platform = KeyGen.platform_of(key.repo)
+        if alias == "-" and platform:
+            provider = PLATFORMS[platform][0]
+            if any(host.lower() == provider and paths for host, paths in hosts):
+                alias = f"!{provider}"
+        present = "ssh" if (ssh_dir / key.repo).exists() else "-"
+        agent = "loaded" if key.public.split()[1] in loaded else "-"
+        print(f"{key.repo}\t{key.fingerprint}\t{present}\t{alias}\t{agent}")
+    for name in names:
+        print(f"{name}\tgit-crypt")
     return 0
+
+
+def _where(args: argparse.Namespace) -> int:
+    """The sealed files of the store folder, with no password and no secret; what to copy to a wallet."""
+    base = os.environ.get(UNIVERSAL_KEY_DIR_ENV)
+    directory = Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR
+    files = KeyGen.store_files(directory)
+    print(f"store: {_tilde(directory)}")
+    if not files:
+        print("none yet: no sealed file here. Make the first with: genkey create EMAIL --universal")
+        return 0
+    ukeys = [f for f in files if f.kind == "ukey"]
+    print(f"UniversalKeys: {len(ukeys)}")
+    print("KIND\tFILE\tSIZE\tMODE\tCHANGED")
+    for f in files:
+        changed = datetime.datetime.fromtimestamp(f.mtime).strftime("%Y-%m-%d %H:%M")
+        print(f"{f.kind}\t{f.path.name}\t{f.size}\t{f.mode:04o}\t{changed}")
+    for f in files:
+        if f.mode != 0o600:
+            print(f"warning: {f.path.name} has mode {f.mode:04o}, expected 0600")
+    folder_mode = directory.stat().st_mode & 0o777
+    if folder_mode != 0o700:
+        print(f"warning: {_tilde(directory)} has mode {folder_mode:04o}, expected 0700")
+    if inside_git_worktree(directory):
+        print("warning: the store is inside a git work tree (S5)")
+    if len(ukeys) >= 2:
+        print(f"note: {len(ukeys)} UniversalKeys: one e-mail and master password per person; "
+              "several mean a second store was started")
+    wallet = [f for f in files if f.kind in {"ukey", "crypt"}
+              and (args.since is None or datetime.datetime.fromtimestamp(f.mtime).date() >= args.since)]
+    print("copy to your wallet: " + ("all" if args.since is None else f"changed since {args.since.isoformat()}"))
+    for f in wallet:
+        print(f"  {f.path.name}")
+    if not wallet:
+        print("  none")
+    return 0
+
+
+def _print_use(report: UseReport, name: str, ssh_dir: Path) -> int:
+    """Print what ``KeyGen.use_key`` did; the exit status says whether the forge knows the key."""
+    if not report.changed:
+        print(f"Host {report.host} already uses {name}: nothing to change")
+    elif report.backup is None:
+        print(f"Host {report.host}: block added to {report.config_path}\n  after : {report.after.strip()}")
+    else:
+        print(f"Host {report.host}: IdentityFile changed\n  before: {report.before.strip() or '(none)'}\n"
+              f"  after : {report.after.splitlines()[0].strip()}\nbackup: {report.backup}")
+    platform = KeyGen.platform_of(name)
+    if report.test == "authenticated":
+        print(f"authenticated as {report.account}" if report.account else "authenticated")
+    elif report.test == "unknown-key":
+        public_path = ssh_dir / f"{name}.pub"
+        line = public_path.read_text(encoding="utf-8").strip() if public_path.exists() else ""
+        print(f"the forge does not know this key: paste this line at {PLATFORMS[platform][1]}\n{line}", file=sys.stderr)
+        return 1
+    elif report.test == "offline":
+        print(f"could not reach {PLATFORMS[platform][0]}: the config change stands; "
+              f"test later with: ssh -T {report.host}")
+    elif report.test == "server":
+        print(f"try: ssh {report.host}")
+    return 0
+
+
+def _use(args: argparse.Namespace) -> int:
+    """genkey use NAME: export the key first when it is not in ~/.ssh, then point one Host block to it."""
+    fd = args.password_fd
+    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
+    name = args.name
+    alias = args.host_alias or KeyGen.alias_of(name, ssh_dir)
+    if not alias:  # said before any secret is asked
+        raise KeyGenError(f"cannot tell which Host {name} belongs to: give --host ALIAS")
+    if not (ssh_dir / name).exists():
+        if not args.email:
+            raise KeyGenError(f"{ssh_dir / name} does not exist: give --email to export {name} from your UniversalKey first")
+        master = _secret(MASTER_PROMPT, fd)
+        kg = KeyGen(args.email, master)
+        if not kg.universal_path().exists():
+            raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
+        found = kg.find(name)
+        if not found:
+            raise KeyGenError("no such key in the UniversalKey")
+        own = None if args.derived_passphrase else _own_passphrase(fd, master)
+        print(f"exported {kg.write(found[0], ssh_dir, passphrase=own)}")
+    report = KeyGen.use_key(name, host=alias, ssh_dir=ssh_dir, test=not args.no_test)
+    return _print_use(report, name, ssh_dir)
+
+
+def _early_export_check(args: argparse.Namespace) -> None:
+    """A key already in the ssh folder is refused before any secret is asked."""
+    ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
+    if not any((ssh_dir / f"{args.name}{suffix}").exists() for suffix in ("", ".pub")):
+        return
+    message = f"{args.name} is already in {'~/.ssh' if not args.ssh_dir else ssh_dir}: nothing to export."
+    alias = KeyGen.alias_of(args.name, ssh_dir)
+    if alias and os.path.normpath(str(ssh_dir / args.name)) not in KeyGen.host_identity_files(ssh_dir / "config", alias):
+        message += f" To make {alias} use it: genkey use {args.name}"
+    raise KeyGenError(message)
 
 
 def _crypt(args: argparse.Namespace) -> int:
@@ -426,13 +666,19 @@ def _run(args: argparse.Namespace) -> int:
         return _make_universal(args)
     if args.command == "crypt-lock":
         return _crypt_lock(args)
+    if args.command == "where":
+        return _where(args)
+    if args.command == "use":
+        return _use(args)
     if args.command in CRYPT_COMMANDS:
         return _crypt(args)
     fd = args.password_fd
+    if args.command == "export":
+        _early_export_check(args)
     master = _secret(MASTER_PROMPT, fd)
     kg = KeyGen(args.email, master)
     if args.command == "list":
-        return _list(kg)
+        return _list(kg, args)
     if args.command != "passphrase" and not kg.universal_path().exists():
         raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
     if args.command == "passphrase":
@@ -456,7 +702,7 @@ def _run(args: argparse.Namespace) -> int:
     print(f"exported {path}")
     platform = KeyGen.platform_of(found[0].repo)
     if platform and not args.no_config:
-        _config(platform, path, path.parent)
+        _config(platform, path, path.parent, fd=fd)
     return 0
 
 

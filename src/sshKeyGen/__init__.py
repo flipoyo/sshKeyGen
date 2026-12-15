@@ -1,4 +1,13 @@
-"""sshKeyGen: ssh keys from one login and one password, compatible with atCGS."""
+"""sshKeyGen: ssh keys from one login and one password, compatible with atCGS.
+
+Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey found or did:
+
+* ``StoreFile``: one sealed file of the store folder (``path``, ``kind`` ``"ukey"``/``"crypt"``/``"bak"``,
+  ``size``, ``mode``, ``mtime``), listed by ``KeyGen.store_files()`` with no secret (``genkey where``).
+* ``UseReport``: what ``KeyGen.use_key(name)`` did to one ``Host`` block of the ssh config
+  (``host``, ``config_path``, ``before``, ``after``, ``changed``, ``backup``, ``test``, ``account``),
+  the logic of ``genkey use``; ``KeyGen.set_identity_file`` is its one edit.
+"""
 
 from sshKeyGen.gitcrypt import GitCrypt, GitCryptError, LockReport
 from sshKeyGen.hosts import HostEntry, read_host
@@ -8,7 +17,9 @@ from sshKeyGen.keygen import (
     KeyGenError,
     PolicyError,
     SshKey,
+    StoreFile,
     UniversalKeyError,
+    UseReport,
     __version__,
     check_key_passphrase,
     check_not_master_password,
@@ -27,7 +38,9 @@ __all__ = [
     "LockReport",
     "PolicyError",
     "SshKey",
+    "StoreFile",
     "UniversalKeyError",
+    "UseReport",
     "__version__",
     "check_key_passphrase",
     "check_not_master_password",
