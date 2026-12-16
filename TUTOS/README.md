@@ -2,7 +2,7 @@
 
 *Created: 2026-11-27*
 
-**What it is.** The map of genkey's five cards: pick yours, follow it.
+**What it is.** The map of genkey's six cards: pick yours, follow it.
 **Why.** Each card is pictures, commands and what you should see; nothing else.
 **Who for.** Anyone who needs an ssh key or a git-crypt key. No ssh knowledge needed.
 **You need.** genkey installed ([README](../README.md)); every command runs as `pixi run genkey ...`.
@@ -27,6 +27,7 @@ graph LR
 | keep a copy that survives a lost laptop | [03 wallet](03_wallet.md) | 5 | master password |
 | log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | key passphrase (card 05 too for a git-crypt inventory) |
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
+| leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | none |
 
 ## Where things live
 
@@ -36,7 +37,8 @@ graph LR
 | `~/.ssh/config` | the shortcuts that say which key each forge uses; change them with `genkey use NAME` |
 | `~/.cgs/.ukey/` | the sealed files; `pixi run genkey where` shows them |
 | the forge | public keys only, never a private one |
+| `genkey local-memory-clean-up` | removes clipboard, trash, stray key files and history traces (card 06) |
 | your wallet | a copy of the sealed files, outside genkey (card 03) |
 
 Why it is safe, and ssh and Git in depth: [docs/concepts.md](../docs/concepts.md),
-[docs/ssh-git-guide.md](../docs/ssh-git-guide.md).
+[docs/ssh-git-guide.md](../docs/ssh-git-guide.md). What the clean-up cannot do: [docs/clean-up.md](../docs/clean-up.md).

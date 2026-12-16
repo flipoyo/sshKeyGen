@@ -28,6 +28,10 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                      (asks no password; says what remains on this machine;
                                                                      exit status 1 if a tree was skipped: its key is still on disk)
 
+    genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
+                                 [--password-fd N]
+                                                                     clean what handling secrets leaves on this machine (asks no password)
+
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
 whatever the URL's form; --name overrides it. The git-crypt key stays in REPO/.git/git-crypt/ while
 the repository is unlocked, and until genkey crypt-lock.
@@ -59,6 +63,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from sshKeyGen import cleanup
 from sshKeyGen.gitcrypt import GitCrypt
 from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
@@ -78,7 +83,7 @@ from sshKeyGen.keygen import (
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            *CRYPT_COMMANDS}
+            "local-memory-clean-up", *CRYPT_COMMANDS}
 TOP_LEVEL = {"-h", "--help", "--version"}
 MASTER_PROMPT = "Master password (16+ characters): "
 KEY_PROMPT = "Key passphrase (8+ characters): "
@@ -249,6 +254,22 @@ def _parser() -> argparse.ArgumentParser:
         cp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
     cl = sub.add_parser("crypt-lock", help="lock every unlocked git-crypt repository under DIR; asks no password")
     cl.add_argument("directory", nargs="?", default=".", metavar="DIR", help="a folder (default: .)")
+    lm = sub.add_parser("local-memory-clean-up", help="clean the clipboard, trash, stray key files, agent and shell "
+                        "history of this machine; a real clean asks the operating-system password")
+    mode = lm.add_mutually_exclusive_group()
+    mode.add_argument("--explore", action="store_true", help="print what this machine has; change nothing")
+    mode.add_argument("--dry-run", action="store_true", help="print the plan, key files with their path; change nothing")
+    lm.add_argument("--full", action="store_true",
+                    help="empty the whole clipboard history, the whole trash and every shell history file")
+    lm.add_argument("--file", action="append", default=[], metavar="PATH", help="a file to clean too (repeatable)")
+    lm.add_argument("--repo", action="append", default=[], metavar="DIR",
+                    help="lock the git-crypt repositories under DIR, as crypt-lock (repeatable)")
+    lm.add_argument("--os", dest="os_family", choices=["debian", "rhel"], default="debian",
+                    help="the system family, for the install hints (default: debian)")
+    lm.add_argument("--yes", action="store_true",
+                    help="do not ask for the confirmation (the password is still asked; ignored with --explore and --dry-run)")
+    lm.add_argument("--password-fd", type=int, metavar="N",
+                    help="read the operating-system password from file descriptor N (a real clean only)")
     return p
 
 
@@ -266,7 +287,7 @@ def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str,
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.command in {"crypt-lock", "where"}:
+    if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
         return args  # no e-mail, no password
     if args.command == "use":
         _merge(parser, args, "email", required=False)
@@ -660,7 +681,123 @@ def _crypt_lock(args: argparse.Namespace) -> int:
     return 1 if report.skipped else 0  # a skipped tree still holds the key on disk: not a clean end of session
 
 
+CLEAN_PROMPT = "Clean these {n} items? [y/N] "
+_DROPPED = ("key files out of place", "hidden keys found", "clipboard history would be cleaned", "nothing changed")
+
+
+def _seams():
+    """The real machine; a test replaces this to use a fake home, runner and environment."""
+    return None  # noqa: RET501
+
+
+def _explore_lines(env, seams) -> list[str]:
+    """The --explore output: the environment's lines, the count of key files, the two last lines."""
+    planned = cleanup.plan(env, cleanup.CleanOptions(dry_run=True), seams=seams)
+    out: list[str] = []
+    count = f"key files out of place: {sum(1 for i in planned.items if i.key and i.status not in ('kept', 'not-found'))}"
+    for line in env.lines():
+        if line.startswith(_DROPPED):
+            continue
+        if line.startswith("kept in their proper place"):
+            out.append(count)
+            count = ""
+        out.append(line)
+    if count:
+        out.append(count)
+    return out + planned.summary() + ["nothing changed"]
+
+
+def _confirm_texts(plan, full: bool) -> list[str]:
+    keys = [i for i in plan.items if i.key and i.status != "kept"]
+    lines = [f"{len(keys)} key file(s) out of place ({sum(1 for i in keys if i.place == 'trash')} of them in the trash)"]
+    if full:
+        files = sum(1 for i in plan.items if i.place == "history")
+        lines.append(f"--full: {files} shell history file(s), the whole clipboard history and the whole trash will be emptied")
+    return lines
+
+
+def _plan_lines(plan, show_paths: bool) -> list[str]:
+    lines = plan.lines(show_paths)
+    return lines[:lines.index("not promised:")] if "not promised:" in lines else lines
+
+
+OS_PASSWORD_PROMPT = "Operating-system password for {user}: "
+
+
+def _check_os_password(seams, fd: int | None) -> str | None:
+    """Ask the person running a real clean for the operating-system password and check it with ``sudo``.
+
+    Returns ``None`` when it is accepted, otherwise the sentence to print (nothing is cleaned). The password is
+    read with ``getpass`` or ``--password-fd`` only (S6) and goes to ``sudo -S`` on its standard input, never in
+    an argument. ``sudo -k`` first and last means no cached credential counts and none is left behind. The root
+    user has no password to check. Never prints, logs or keeps the password.
+    """
+    if seams.uid == 0:
+        return None
+    if fd is None and not sys.stdin.isatty():
+        return "no terminal: nothing cleaned. Give the operating-system password with --password-fd N, or run in a terminal"
+    password = _secret(OS_PASSWORD_PROMPT.format(user=getpass.getuser()), fd)
+    if not password:
+        return "no password given: nothing cleaned"
+    seams.run(["sudo", "-k"])
+    result = seams.run(["sudo", "-S", "-p", "", "-v"], input=password.encode() + b"\n")
+    seams.run(["sudo", "-k"])
+    del password
+    if result.returncode == 127:
+        return "cannot check the password: sudo is not installed here. Nothing cleaned"
+    if result.returncode != 0:
+        return "the operating-system password was not accepted (or this account may not use sudo): nothing cleaned"
+    return None
+
+
+def _clean_up(args: argparse.Namespace) -> int:
+    """genkey local-memory-clean-up: explore, plan or clean this machine.
+
+    ``--explore`` and ``--dry-run`` ask nothing. A real clean asks the operating-system password first, then the
+    confirmation. No secret is printed on any line.
+    """
+    seams = _seams()
+    env = cleanup.explore(args.os_family, seams=seams)
+    if args.explore:
+        print("\n".join(_explore_lines(env, seams)))
+        return 0
+    options = cleanup.CleanOptions(dry_run=args.dry_run, full=args.full,
+                                   files=tuple(Path(f).expanduser() for f in args.file),
+                                   repos=tuple(Path(r).expanduser() for r in args.repo))
+    if args.dry_run:
+        report = cleanup.plan(env, options, seams=seams)
+        print("\n".join(report.lines(show_paths=True) + report.summary()))
+        return report.exit_code
+    if not args.yes and not sys.stdin.isatty():
+        print("no terminal: nothing cleaned. Run again with --yes to clean without asking", file=sys.stderr)
+        return 1
+    refusal = _check_os_password(seams, args.password_fd)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+
+    def confirm(plan) -> bool:
+        print("\n".join(_plan_lines(plan, False) + _confirm_texts(plan, args.full)))
+        if args.yes:
+            return True
+        n = sum(1 for i in plan.items if i.status == "would-clean")
+        try:
+            return input(CLEAN_PROMPT.format(n=n)).strip().lower() in {"y", "yes"}
+        except EOFError:
+            return False
+
+    try:
+        report = cleanup.clean_up(env, options, seams=seams, confirm=confirm)
+    except cleanup.CleanCancelled:
+        print("nothing cleaned", file=sys.stderr)
+        return 1
+    print("\n".join(report.lines() + report.summary()))
+    return report.exit_code
+
+
 def _run(args: argparse.Namespace) -> int:
+    if args.command == "local-memory-clean-up":
+        return _clean_up(args)
     if args.command == "create":
         return _create(args)
     if args.command == "make-universal":

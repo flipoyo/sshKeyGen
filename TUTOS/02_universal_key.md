@@ -77,9 +77,10 @@ You should see: for `export` (asks a new key passphrase), the key in `~/.ssh`; f
 ## 6. Leave a machine that is not yours
 
 ```bash
-ssh-add -D; rm ~/.cgs/.ukey/*.ukey
+pixi run genkey local-memory-clean-up --dry-run
 ```
-You should see: `ssh-add -l` says the agent has no identities.
+Then run it without `--dry-run` (card [06](06_clean_a_machine.md)), and delete your sealed file there: `rm ~/.cgs/.ukey/*.ukey` (it stays, as it is in its proper place).
+You should see: the report, then `hidden keys found: <N>`.
 
 ## 7. Two stores already?
 

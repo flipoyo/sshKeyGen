@@ -7,8 +7,11 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
 * ``UseReport``: what ``KeyGen.use_key(name)`` did to one ``Host`` block of the ssh config
   (``host``, ``config_path``, ``before``, ``after``, ``changed``, ``backup``, ``test``, ``account``),
   the logic of ``genkey use``; ``KeyGen.set_identity_file`` is its one edit.
+* ``CleanItem``, ``CleanReport``, ``CleanOptions``, ``CleanCancelled``, ``LocalEnv``, ``explore`` and ``clean_up``:
+  the local memory clean-up of ``genkey local-memory-clean-up`` (package ``sshKeyGen.cleanup``).
 """
 
+from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv, clean_up, explore
 from sshKeyGen.gitcrypt import GitCrypt, GitCryptError, LockReport
 from sshKeyGen.hosts import HostEntry, read_host
 from sshKeyGen.keygen import (
@@ -30,11 +33,16 @@ from sshKeyGen.keygen import (
 
 __all__ = [
     "CRYPT_INFO",
+    "CleanCancelled",
+    "CleanItem",
+    "CleanOptions",
+    "CleanReport",
     "GitCrypt",
     "GitCryptError",
     "HostEntry",
     "KeyGen",
     "KeyGenError",
+    "LocalEnv",
     "LockReport",
     "PolicyError",
     "SshKey",
@@ -45,7 +53,9 @@ __all__ = [
     "check_key_passphrase",
     "check_not_master_password",
     "check_password",
+    "clean_up",
     "derive",
+    "explore",
     "key_name",
     "read_host",
 ]

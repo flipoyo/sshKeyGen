@@ -1,4 +1,4 @@
-# genkey v1.2.0
+# genkey v1.3.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -40,17 +40,19 @@ cd sshKeyGen
 
 ## Tutorials
 
-Five short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
+Six short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
 
 1. [A first key](TUTOS/01_first_key.md): make, register and test a key.
 2. [A universal key](TUTOS/02_universal_key.md): the master password and the UniversalKey.
 3. [The wallet](TUTOS/03_wallet.md): keep a copy of your sealed file, and restore it.
 4. [Servers](TUTOS/04_servers.md): a server by name, and a deploy key for one repository.
 5. [git-crypt](TUTOS/05_git_crypt.md): keep a repository's key sealed, unlock, lock.
+6. [Clean a machine](TUTOS/06_clean_a_machine.md): remove the clipboard, trash and history traces of your keys.
 
-Two lines you may be looking for:
+Three lines you may be looking for:
 
 - **Where is my UniversalKey?** `pixi run genkey where` names the sealed files and what to copy to your wallet.
+- **Leaving a machine that is not yours?** `pixi run genkey local-memory-clean-up --dry-run` shows what it would clean; [what it cannot do](docs/clean-up.md).
 - **Point a forge to a key.** `pixi run genkey use NAME` changes which key `github.com` (or a server) uses, then tests it.
 
 Why it is safe, and where it stops: [docs/concepts.md](docs/concepts.md).

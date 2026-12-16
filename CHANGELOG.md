@@ -3,6 +3,27 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 1.3.0
+
+- New command `genkey local-memory-clean-up` (`--explore`, `--dry-run`, `--full`, `--file`, `--repo`,
+  `--os`, `--yes`): cleans what handling secrets leaves on the machine it runs on, for the user
+  running it. It works through eight places in order: the clipboard selections, the clipboard
+  managers' histories (GPaste, CopyQ, ClipIt, Parcellite, Diodon, Klipper, Clipman, cliphist,
+  greenclip), the trash, key files out of place (home, `/tmp` and the runtime folder), the `.bak`
+  copies in the store, the `--repo` git-crypt folders, the ssh agent and the shell history.
+  A key file is overwritten once, then deleted. `--explore` and `--dry-run` change nothing;
+  `--dry-run` is the only run that prints the path of a key file. A real run asks one question
+  (`--yes` skips it; with no terminal and no `--yes` it refuses). `--full` empties the whole
+  clipboard history, the whole trash and every shell history file. The report always ends with
+  `hidden keys found: <N>` and `clipboard history cleaned: <M> entries`, and lists what it never
+  promises. Exit status 1 when anything could not be cleaned (a manager that cannot drop one entry
+  needs `--full`).
+- A real clean asks the operating-system password of the user running it (checked by `sudo`, never
+  stored or put in an argument; `--password-fd` for scripts); `--explore` and `--dry-run` ask nothing. It installs nothing: a missing tool is a hint (`--os rhel` words it for
+  `dnf`). `~/.ssh`, the store, `.git/git-crypt/`, the wallet and any file git tracks are kept.
+- New card [06](TUTOS/06_clean_a_machine.md), [docs/clean-up.md](docs/clean-up.md), and a last step in
+  card 02. No command is removed and no sealed file, derivation string or key name changes.
+
 ## 1.2.0
 
 - The tutorials are rewritten as five short cards, and the explanations move to

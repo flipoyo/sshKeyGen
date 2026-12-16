@@ -19,7 +19,8 @@ except ImportError:  # a checkout from before the rename of the package
     from gk.cli import _parser  # type: ignore[no-redef]
 
 ROOT = Path(__file__).resolve().parent.parent
-CARDS = ["01_first_key.md", "02_universal_key.md", "03_wallet.md", "04_servers.md", "05_git_crypt.md"]
+CARDS = ["01_first_key.md", "02_universal_key.md", "03_wallet.md", "04_servers.md", "05_git_crypt.md",
+         "06_clean_a_machine.md"]
 OLD_FILES = [
     "01_key_for_this_machine.md",
     "02_key_for_every_machine.md",
