@@ -31,7 +31,7 @@ You should see: `UniversalKeys: 1` (or `none yet` before the first key).
 pixi run genkey create --email me@x.org --git-provider github --host laptop --universal
 ```
 
-You should see: the key written to `~/.ssh`, and `UNIVKEY : <path>.ukey`. If a Host block names another key, genkey asks `Switch it to this key? [y/N]`: `y` runs `genkey use`.
+It asks the master password and the key passphrase, each twice (`Again:`); `--password-fd` takes one line each (master password, then passphrase), without the `Again:` lines. You should see: the key written to `~/.ssh`, and `UNIVKEY : <path>.ukey`. If a Host block names another key, genkey asks `Switch it to this key? [y/N]`: `y` runs `genkey use`.
 
 ## 3. Add a key
 
@@ -79,7 +79,8 @@ You should see: for `export` (asks a new key passphrase), the key in `~/.ssh`; f
 ```bash
 pixi run genkey local-memory-clean-up --dry-run
 ```
-Then run it without `--dry-run` and with `--email` (card [06](06_clean_a_machine.md): it checks your master password against your sealed file, so clean first), and only then delete your sealed file there: `rm ~/.cgs/.ukey/*.ukey`.
+Next run it for real: add `--email` and drop `--dry-run` (card [06](06_clean_a_machine.md)). It checks your master password against your sealed file, so clean first.
+Only then delete your sealed file there: `rm ~/.cgs/.ukey/*.ukey`.
 You should see: the report, then `hidden keys found: <N>`.
 
 ## 7. Two stores already?

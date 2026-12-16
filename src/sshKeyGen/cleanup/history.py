@@ -13,9 +13,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .report import CleanItem, LocalEnv, Seams
+from .report import CleanItem, LocalEnv, Seams, ent
 
-__all__ = ["HistoryHit", "empty_all", "find", "mask", "remove"]
+__all__ = ["HistoryHit", "empty_all", "find", "mask", "outside_items", "remove"]
 
 MASK_LIMIT = 80
 MAX_BYTES = 64 * 1024 * 1024
@@ -30,6 +30,10 @@ _PASSWORD_EQ = re.compile(r"((?i:\bpassword=))(\S+)")
 _DB_LINE = re.compile(r"\b(?:mysql|sshpass)\b.*\s-p\S+")
 _DB_OPT = re.compile(r"(?<=\s)(-p)(\S+)")
 _CRYPT_UNLOCK = re.compile(r"(\bgit-crypt\s+unlock\s+)(\S+)")
+_SSHPASS_P = re.compile(r"(\bsshpass\b[^|;&]*?\s-p\s+)(\S+)")
+_ASSIGN = re.compile(
+    r"(?i)(\b[A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Za-z0-9_]*=)(\"[^\"]*\"|'[^']*'|\S+)"
+)
 _PRIVATE = "PRIVATE KEY"
 
 
@@ -53,7 +57,7 @@ def _secrets(text: str) -> list[str]:
         return [text]
     text = text.replace("\n", " ")  # an entry on several physical lines is matched as one line
     found: list[str] = []
-    for pat in (_PASSWORD_OPT, _PASSWORD_EQ, _CRYPT_UNLOCK):
+    for pat in (_PASSWORD_OPT, _PASSWORD_EQ, _CRYPT_UNLOCK, _SSHPASS_P, _ASSIGN):
         found += [m.group(2) for m in pat.finditer(text)]
     for m in _DB_LINE.finditer(text):
         found += [x.group(2) for x in _DB_OPT.finditer(m.group(0))]
@@ -62,16 +66,27 @@ def _secrets(text: str) -> list[str]:
     return found
 
 
+def _mask_group(pat: re.Pattern, group: int, text: str) -> str:
+    """``text`` with the span of ``group`` of every match of ``pat`` replaced by ``****``."""
+    def repl(m: re.Match) -> str:
+        whole = m.group(0)
+        start, end = m.start(group) - m.start(), m.end(group) - m.start()
+        return whole[:start] + "****" + whole[end:]
+    return pat.sub(repl, text)
+
+
 def mask(text: str) -> str:
     """The entry with every secret part replaced by ``****`` (the whole entry for a private key)."""
-    secrets = _secrets(text)
-    if not secrets:
+    if not _secrets(text):
         return text
     if _PRIVATE in text:
         return "****"
     out = text.replace("\n", " ")
-    for value in sorted(set(secrets), key=len, reverse=True):
-        out = out.replace(value, "****")
+    for pat in (_PASSWORD_OPT, _PASSWORD_EQ, _CRYPT_UNLOCK, _SSHPASS_P, _ASSIGN):
+        out = _mask_group(pat, 2, out)
+    out = _DB_LINE.sub(lambda m: _mask_group(_DB_OPT, 2, m.group(0)), out)
+    for pat in _TOKENS:
+        out = _mask_group(pat, 0, out)
     return out
 
 
@@ -135,14 +150,35 @@ def _readable(path: Path) -> bytes | None:
         return None
 
 
+def _histfile(seams: Seams) -> Path | None:
+    histfile = seams.environ.get("HISTFILE", "")
+    if not histfile:
+        return None
+    p = Path(histfile.replace("~", str(seams.home), 1)) if histfile.startswith("~") else Path(histfile)
+    return p if p.is_absolute() else seams.home / p
+
+
+def _inside(path: Path, seams: Seams) -> bool:
+    """True when the folder of ``path``, links resolved, is the real home or under it (D13)."""
+    rhome = Path(os.path.realpath(seams.home))
+    parent = Path(os.path.realpath(path.parent))
+    return parent == rhome or rhome in parent.parents
+
+
+def outside_items(seams: Seams) -> list[CleanItem]:
+    """A ``HISTFILE`` outside the real home is never rewritten: one ``kept`` item says so."""
+    p = _histfile(seams)
+    if p is None or _inside(p, seams) or not os.path.lexists(p):
+        return []
+    return [CleanItem("history", str(p), "kept", "outside this home")]
+
+
 def _files(env: LocalEnv, seams: Seams) -> list[Path]:
     paths = list(env.histories)
-    histfile = seams.environ.get("HISTFILE", "")
-    if histfile:
-        p = Path(histfile).expanduser() if histfile.startswith("~") else Path(histfile)
-        if not p.is_absolute():
-            p = seams.home / p
-        paths.append(p)
+    histfile = _histfile(seams)
+    if histfile is not None:
+        paths.append(histfile)
+    paths = [p for p in paths if _inside(p, seams)]
     seen: set[Path] = set()
     out: list[Path] = []
     for p in paths:
@@ -203,14 +239,16 @@ def remove(hits: list[HistoryHit], *, seams: Seams | None = None) -> list[CleanI
         results: list[tuple[HistoryHit, bool, str]] = []
         for hit in group:
             found = current.get(hit.line_no)
-            if raw is None:
+            if not _inside(path, seams):
+                results.append((hit, False, "outside this home"))
+            elif raw is None:
                 results.append((hit, False, "file unreadable or a symbolic link"))
             elif found is None or found[1] != hit.text:
                 results.append((hit, False, "line changed since it was found"))
             else:
                 drop.add(hit.line_no)
                 results.append((hit, True, "1 line"))
-        if drop and raw is not None:
+        if drop and raw is not None and _inside(path, seams):
             kept = b"".join(b"".join(lines) for no, lines in entries if no not in drop)
             try:
                 _replace(path, kept)
@@ -228,12 +266,15 @@ def empty_all(env: LocalEnv, dry_run: bool, *, seams: Seams | None = None) -> li
     items: list[CleanItem] = []
     for path in env.histories:
         target = _display(path, seams.home)
+        if not _inside(path, seams):
+            items.append(CleanItem("history", target, "kept", "outside this home"))
+            continue
         raw = _readable(path)
         if raw is None:
             items.append(CleanItem("history", target, "could-not", "not a regular file, a symbolic link or too large"))
             continue
         count = len(_entries(raw, _kind(path)))
-        detail = f"{count} entr{'y' if count == 1 else 'ies'}"
+        detail = ent(count)
         if dry_run:
             items.append(CleanItem("history", target, "would-clean", detail))
             continue

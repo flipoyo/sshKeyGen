@@ -11,7 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
-from .report import CleanItem, LocalEnv, Seams
+from .report import CleanItem, LocalEnv, Seams, ent
 
 __all__ = ["MANAGERS", "clean", "is_secret_like"]
 
@@ -100,12 +100,12 @@ def _item(name: str, status: str, detail: str = "") -> CleanItem:
 def _sel_result(name: str, found: int, removed: int, failed: int, dry_run: bool):
     """Item and count for a selective pass."""
     if failed:
-        return _item(name, "could-not", f"running, {failed} of {found} entries not removed"), removed
+        return _item(name, "could-not", f"running, {failed} of {ent(found)} not removed"), removed
     if found == 0:
         return _item(name, "not-found", "running, no secret-like entry"), 0
     if dry_run:
-        return _item(name, "would-clean", f"running, {found} entries"), found
-    return _item(name, "cleaned", f"running, {removed} entries"), removed
+        return _item(name, "would-clean", f"running, {ent(found)}"), found
+    return _item(name, "cleaned", f"running, {ent(removed)}"), removed
 
 
 def _gpaste(env, dry_run, full, run):
@@ -119,11 +119,11 @@ def _gpaste(env, dry_run, full, run):
             idx.append(int(m.group(1)))
     if full:
         if dry_run:
-            return _item("gpaste", "would-clean", f"running, {len(idx)} entries"), len(idx)
+            return _item("gpaste", "would-clean", f"running, {ent(len(idx))}"), len(idx)
         r = run(["gpaste-client", "empty"])
         if r.returncode != 0:
             return _item("gpaste", "could-not", "client did not answer"), 0
-        return _item("gpaste", "cleaned", f"running, {len(idx)} entries"), len(idx)
+        return _item("gpaste", "cleaned", f"running, {ent(len(idx))}"), len(idx)
     hits = [i for i in idx if is_secret_like(_txt(run(["gpaste-client", "get", str(i)]).stdout))]
     removed = failed = 0
     if not dry_run:
@@ -143,11 +143,11 @@ def _copyq(env, dry_run, full, run):
         return _item("copyq", "could-not", "client did not answer"), 0
     if full:
         if dry_run:
-            return _item("copyq", "would-clean", f"running, {n} entries"), n
+            return _item("copyq", "would-clean", f"running, {ent(n)}"), n
         r = run(["copyq", "eval", "for (var i = count() - 1; i >= 0; --i) remove(i)"])
         if r.returncode != 0:
             return _item("copyq", "could-not", "client did not answer"), 0
-        return _item("copyq", "cleaned", f"running, {n} entries"), n
+        return _item("copyq", "cleaned", f"running, {ent(n)}"), n
     hits = [i for i in range(n) if is_secret_like(_txt(run(["copyq", "read", str(i)]).stdout))]
     removed = failed = 0
     if not dry_run:
@@ -166,10 +166,10 @@ def _cliphist(env, dry_run, full, run):
     rows = _lines(r.stdout)
     if full:
         if dry_run:
-            return _item("cliphist", "would-clean", f"running, {len(rows)} entries"), len(rows)
+            return _item("cliphist", "would-clean", f"running, {ent(len(rows))}"), len(rows)
         if run(["cliphist", "wipe"]).returncode != 0:
             return _item("cliphist", "could-not", "client did not answer"), 0
-        return _item("cliphist", "cleaned", f"running, {len(rows)} entries"), len(rows)
+        return _item("cliphist", "cleaned", f"running, {ent(len(rows))}"), len(rows)
     hits = [row for row in rows if is_secret_like(_txt(run(["cliphist", "decode"], input=row).stdout))]
     removed = failed = 0
     if not dry_run:
@@ -186,10 +186,10 @@ def _greenclip(env, dry_run, full, run):
         return _item("greenclip", "could-not", _SELECTIVE_NO), 0
     n = len(_lines(run(["greenclip", "print"]).stdout))
     if dry_run:
-        return _item("greenclip", "would-clean", f"running, {n} entries"), n
+        return _item("greenclip", "would-clean", f"running, {ent(n)}"), n
     if run(["greenclip", "clear"]).returncode != 0:
         return _item("greenclip", "could-not", "client did not answer"), 0
-    return _item("greenclip", "cleaned", f"running, {n} entries"), n
+    return _item("greenclip", "cleaned", f"running, {ent(n)}"), n
 
 
 _KLIPPER = ["org.kde.klipper", "/klipper", "org.kde.klipper.klipper."]
@@ -206,7 +206,7 @@ def _klipper(env, dry_run, full, run):
                 break
             n += 1
     if dry_run:
-        return _item("klipper", "would-clean", f"running, {n} entries"), n
+        return _item("klipper", "would-clean", f"running, {ent(n)}"), n
     if "qdbus" in env.clipboard_tools:
         argv = ["qdbus", _KLIPPER[0], _KLIPPER[1], _KLIPPER[2] + "clearClipboardHistory"]
     else:
@@ -214,7 +214,7 @@ def _klipper(env, dry_run, full, run):
                 _KLIPPER[1], _KLIPPER[2] + "clearClipboardHistory"]
     if run(argv).returncode != 0:
         return _item("klipper", "could-not", "client did not answer"), 0
-    return _item("klipper", "cleaned", f"running, {n} entries"), n
+    return _item("klipper", "cleaned", f"running, {ent(n)}"), n
 
 
 # manager -> (handler, the client program that must be on PATH, or alternatives)
@@ -258,9 +258,9 @@ def _on_disk(name, path: Path, dry_run, full):
         return _item(name, "not-found"), 0
     n = _disk_count(path)
     if not full:
-        return _item(name, "could-not", f"on disk only, {n} entries: use --full"), 0
+        return _item(name, "could-not", f"on disk only, {ent(n)}: use --full"), 0
     if dry_run:
-        return _item(name, "would-clean", f"on disk only, {n} entries"), n
+        return _item(name, "would-clean", f"on disk only, {ent(n)}"), n
     try:
         if path.is_dir():
             shutil.rmtree(path)
@@ -268,7 +268,7 @@ def _on_disk(name, path: Path, dry_run, full):
             path.unlink()
     except OSError as exc:
         return _item(name, "could-not", f"on disk only, not removed ({type(exc).__name__})"), 0
-    return _item(name, "cleaned", f"on disk only, {n} entries"), n
+    return _item(name, "cleaned", f"on disk only, {ent(n)}"), n
 
 
 def clean(env: LocalEnv, dry_run: bool, full: bool, *, seams: Seams | None = None) -> tuple[list[CleanItem], int]:

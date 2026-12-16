@@ -30,7 +30,7 @@ No logic lives here (ticket, section 3). Every field has a name:
 
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
                                  [--email E] [--password-fd N]
-                                                                     clean what handling secrets leaves on this machine (asks no password)
+                                                                     clean what handling secrets leaves on this machine (a real clean asks your master password)
 
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
 whatever the URL's form; --name overrides it. The git-crypt key stays in REPO/.git/git-crypt/ while
@@ -64,6 +64,7 @@ import sys
 from pathlib import Path
 
 from sshKeyGen import cleanup
+from sshKeyGen.cleanup.report import safe_text
 from sshKeyGen.gitcrypt import GitCrypt
 from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
@@ -112,12 +113,18 @@ def _yes(prompt: str) -> bool:
         return False
 
 
+MAX_FD = 1 << 20
+
+
 def _fd_line(fd: int) -> str:
     """One line from ``fd``, read unbuffered so the next line stays for the next call."""
     data = bytearray()
-    while (byte := os.read(fd, 1)) and byte != b"\n":
-        data += byte
-    return data.decode("utf-8").rstrip("\r")
+    try:
+        while (byte := os.read(fd, 1)) and byte != b"\n":
+            data += byte
+        return data.decode("utf-8").rstrip("\r")
+    except (OSError, ValueError, OverflowError) as error:
+        raise KeyGenError(f"cannot read the password from file descriptor {fd}") from error
 
 
 def _secret(prompt: str, fd: int | None) -> str:
@@ -289,6 +296,9 @@ def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str,
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
+    fd = getattr(args, "password_fd", None)
+    if fd is not None and not 0 <= fd <= MAX_FD:
+        parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
     if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
         return args  # a real clean reads its own --email and master password (_check_requester)
     if args.command == "use":
@@ -706,7 +716,8 @@ def _explore_lines(env, seams) -> list[str]:
         out.append(line)
     if count:
         out.append(count)
-    return out + planned.summary() + ["nothing changed"]
+    return [safe_text(x) for x in out + [f"unreadable folders skipped: {planned.unreadable}"]
+            + planned.summary() + ["nothing changed"]]
 
 
 def _confirm_texts(plan, full: bool) -> list[str]:
@@ -771,7 +782,7 @@ def _clean_up(args: argparse.Namespace) -> int:
         print("\n".join(report.lines(show_paths=True) + report.summary()))
         return report.exit_code
     if not args.yes and not sys.stdin.isatty():
-        print("no terminal: nothing cleaned. Run again with --yes to clean without asking", file=sys.stderr)
+        print("no terminal: nothing cleaned. Run in a terminal, or give --yes, --email and --password-fd N", file=sys.stderr)
         return 1
     refusal = _check_requester(args)
     if refusal:

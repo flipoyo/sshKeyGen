@@ -66,7 +66,7 @@ pixi run genkey crypt-unlock ../NAME --email me@example.org
 pixi run genkey crypt-lock ~
 ```
 
-Run the last three on the host. You should see: your keys in the agent, then the files
+Run the last three on the host, then clean the machine (`local-memory-clean-up --email me@example.org`, [card 06](06_clean_a_machine.md)) before you delete the sealed files. You should see: your keys in the agent, then the files
 encrypted again. What a session leaves:
 
 | What | After `crypt-lock` | To remove it |

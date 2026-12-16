@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import errno
 import os
-import shutil
 import stat
 from pathlib import Path
 
-from .report import CleanItem, LocalEnv, Seams
+from ..gitcrypt import GIT_SAFE
+from .report import CleanItem, LocalEnv, Seams, ent
 
 __all__ = ["key_kind", "out_of_place", "store_backups", "trash"]
 
@@ -28,20 +28,37 @@ def _seams(seams: Seams | None) -> Seams:
     return seams if seams is not None else Seams.real()
 
 
+def _real(path: Path | str) -> Path:
+    return Path(os.path.realpath(path))
+
+
 def _show(path: Path, home: Path) -> str:
-    """A path as shown in a report: ``~/...`` under home, else absolute."""
-    try:
-        return "~/" + str(path.relative_to(home)) if path != home else "~"
-    except ValueError:
-        return str(path)
+    """A path as shown in a report: ``~/...`` under home (as given or resolved), else absolute."""
+    for base in (home, _real(home)):
+        if path == base:
+            return "~"
+        try:
+            return "~/" + str(path.relative_to(base))
+        except ValueError:
+            continue
+    return str(path)
 
 
 def _why(exc: OSError) -> str:
+    if isinstance(exc, _Refused):
+        return str(exc.args[1])
     if exc.errno in (errno.EACCES, errno.EPERM):
         return "permission denied"
     if exc.errno == errno.ENOENT:
         return "vanished"
     return exc.strerror.lower() if exc.strerror else "error"
+
+
+class _Refused(OSError):
+    """A file the clean-up refuses to touch: ``args[1]`` is the reason shown."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(errno.EINVAL, reason)
 
 
 def key_kind(path: Path, size: int | None = None) -> str:
@@ -87,61 +104,149 @@ def _under(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _resolve(raw: Path) -> Path:
+    """The path with its parent resolved by ``realpath`` (``..`` and every link); the last name stays as given."""
+    text = os.fspath(raw)
+    head, name = os.path.split(text)
+    if name in ("", ".", ".."):
+        return _real(text)
+    return _real(head or ".") / name
+
+
+def _real_ssh_store(s: Seams) -> list[Path]:
+    return [_real(s.home / ".ssh"), _real(_store_dir(s))]
+
+
 def _proper_or_wallet(path: Path, s: Seams) -> str:
-    """'' when ``path`` is outside every proper place and the wallet, else a reason."""
-    if _under(path, s.home / ".ssh"):
+    """'' when the resolved ``path`` is outside every proper place and the wallet, else a reason."""
+    ssh, store = _real_ssh_store(s)
+    if _under(path, ssh) or _under(path, s.home / ".ssh"):
         return "in a proper place"
-    if _under(path, _store_dir(s)) and not path.name.endswith(".bak"):
+    if (_under(path, store) or _under(path, _store_dir(s))) and not path.name.endswith(".bak"):
         return "in a proper place"
     parts = path.parts
-    for i in range(len(parts) - 1):
-        if parts[i] == ".git" and parts[i + 1] == "git-crypt":
+    if ".git" in parts and "git-crypt" in parts[parts.index(".git") + 1:]:
+        return "in a proper place"
+    for i in range(len(parts) - 2):
+        if parts[i + 1] == "git-crypt" and parts[i + 2] == "keys" and Path(*parts[: i + 1], "HEAD").is_file():
             return "in a proper place"
     if _is_wallet_file(path.name) or any(_is_wallet_dir(p) for p in parts[:-1]):
         return "in the wallet"
     return ""
 
 
-def _tracked(path: Path, s: Seams) -> bool:
-    try:
-        r = s.run(["git", "-C", str(path.parent), "ls-files", "--error-unmatch", "--", path.name])
-    except Exception:  # noqa: BLE001 - a runner must not raise; stay safe if it does
+_NOT_REPO = b"not a git repository"
+
+
+def _has_git_entry(directory: Path) -> bool:
+    return any(os.path.lexists(d / ".git") for d in (directory, *directory.parents))
+
+
+def _tracked(path: Path, s: Seams) -> bool | None:
+    """True when git tracks ``path``, False when it does not, None when we cannot tell (never guessed)."""
+    directory = path.parent
+    if not _has_git_entry(directory):
         return False
-    return r.returncode == 0
-
-
-def _shred(path: Path, own: bool) -> None:
-    """One pass of random bytes over the whole size, fsync, unlink. Never follows a link."""
-    st = path.lstat()
-    if not stat.S_ISREG(st.st_mode):
-        raise OSError(errno.EINVAL, "not a regular file")
-    if own:
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    argv = ["git", *GIT_SAFE, "--literal-pathspecs", "-C", str(directory),
+            "ls-files", "--error-unmatch", "--", "./" + path.name]
     try:
-        left = st.st_size
-        while left > 0:
-            n = min(left, 1 << 16)
-            os.write(fd, os.urandom(n))
-            left -= n
-        os.fsync(fd)
+        r = s.run(argv)
+    except Exception:  # noqa: BLE001 - a runner must not raise; if it does we cannot tell
+        return None
+    if r.returncode == 0:
+        return True
+    if r.returncode == 1 and _NOT_REPO not in (r.stderr or b""):
+        return False
+    return None
+
+
+def _ident(path: Path) -> tuple | None:
+    """What the plan saw of a file: device, inode and the real parent folder."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, os.path.realpath(path.parent))
+
+
+def _shred(path: Path, uid: int, expect: tuple | None = None, at: tuple[int, str] | None = None) -> str:
+    """One pass of random bytes over the whole size, fsync, unlink. Never follows a link.
+
+    Opened with ``O_NOFOLLOW`` and checked by ``fstat`` (a regular file, the file the plan saw). A file with
+    more than one name is unlinked without being overwritten (its data is shared): the detail says so.
+    ``at=(directory descriptor, name)`` acts relative to a folder held open (a trash), so the folder's path is
+    never resolved again.
+    """
+    dfd, name = at if at else (None, str(path))
+    if at is None and expect is not None and os.path.realpath(path.parent) != expect[2]:
+        raise _Refused("changed since the plan")
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+
+    def open_checked(mode: int) -> tuple[int, os.stat_result]:
+        try:
+            fd = os.open(name, mode | flags, dir_fd=dfd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise _Refused("a symbolic link") from exc
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise _Refused("not a regular file")
+            if expect is not None and (st.st_dev, st.st_ino) != tuple(expect[:2]):
+                raise _Refused("changed since the plan")
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd, st
+
+    try:
+        fd, st = open_checked(os.O_RDONLY)
+    except PermissionError:
+        lst = os.lstat(name, dir_fd=dfd)
+        if not stat.S_ISREG(lst.st_mode) or lst.st_uid != uid:
+            raise
+        os.chmod(name, 0o600, dir_fd=dfd)
+        fd, st = open_checked(os.O_RDONLY)
+    try:
+        if st.st_nlink > 1:
+            now = os.lstat(name, dir_fd=dfd)
+            if (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                raise _Refused("changed since the plan")
+            os.unlink(name, dir_fd=dfd)
+            return "hard link: removed without overwriting"
+        if st.st_uid == uid:
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
     finally:
         os.close(fd)
-    os.unlink(path)
-
-
-def _key_item(place: str, path: Path, kind: str, size: int, dry_run: bool, s: Seams) -> CleanItem:
-    if dry_run:
-        return CleanItem(place, str(path), "would-clean", f"{size} bytes", True, kind)
+    wfd, st2 = open_checked(os.O_WRONLY)
     try:
-        own = path.lstat().st_uid == s.uid
-        _shred(path, own)
+        if (st2.st_dev, st2.st_ino) != (st.st_dev, st.st_ino) or st2.st_nlink > 1:
+            raise _Refused("changed since the plan")
+        left = st2.st_size
+        while left > 0:
+            n = min(left, 1 << 16)
+            os.write(wfd, os.urandom(n))
+            left -= n
+        os.fsync(wfd)
+    finally:
+        os.close(wfd)
+    os.unlink(name, dir_fd=dfd)
+    return ""
+
+
+def _key_item(place: str, path: Path, kind: str, size: int, dry_run: bool, s: Seams,
+              expect: dict | None = None, at: tuple[int, str] | None = None) -> CleanItem:
+    if dry_run:
+        return CleanItem(place, str(path), "would-clean", f"{size} bytes", True, kind, _ident(path))
+    try:
+        detail = _shred(path, s.uid, (expect or {}).get(str(path)), at)
     except OSError as exc:
         return CleanItem(place, str(path), "could-not", _why(exc), True, kind)
-    return CleanItem(place, str(path), "cleaned", "", True, kind)
+    return CleanItem(place, str(path), "cleaned", detail, True, kind)
 
 
 def _entries(d: Path) -> list[Path]:
@@ -173,59 +278,181 @@ def _trash_key_files(files: Path) -> list[tuple[Path, str, int]]:
     return sorted(found)
 
 
-def _remove_any(p: Path) -> None:
-    if p.is_symlink() or not p.is_dir():
-        p.unlink()
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _open_dir(name, dir_fd: int | None = None, dev: int | None = None) -> int:
+    """Open a folder once, never through a link; ``dev`` is the device it must be on."""
+    fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode) or (dev is not None and st.st_dev != dev):
+            raise _Refused("a symbolic link")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _list_fd(fd: int) -> list[str]:
+    """The names inside an open folder, sorted."""
+    try:
+        return sorted(os.listdir(fd))
+    except OSError:
+        return []
+
+
+def _remove_at(dir_fd: int, name: str) -> None:
+    """Remove an entry relative to an open folder: a link is unlinked itself, a folder is entered by descriptor."""
+    if stat.S_ISDIR(os.lstat(name, dir_fd=dir_fd).st_mode):
+        sub = _open_dir(name, dir_fd)
+        try:
+            failed = None
+            for child in _list_fd(sub):
+                try:
+                    _remove_at(sub, child)
+                except OSError as exc:
+                    failed = exc
+            if failed:
+                raise failed
+        finally:
+            os.close(sub)
+        os.rmdir(name, dir_fd=dir_fd)
     else:
-        shutil.rmtree(p)
+        os.unlink(name, dir_fd=dir_fd)
 
 
-def trash(env: LocalEnv, dry_run: bool, full: bool, *, seams: Seams | None = None) -> list[CleanItem]:
+def _trash_refusal(t: Path, s: Seams) -> str:
+    """'' when ``t`` is a trash we may touch, else the reason: a link, or a place that is not where it should be."""
+    if t.is_symlink() or (t / "files").is_symlink() or (t / "info").is_symlink():
+        return "a symbolic link"
+    rt, rhome = _real(t), _real(s.home)
+    if _under(t, s.home) or _under(t, rhome):
+        return "" if _under(rt, rhome) else "a symbolic link"
+    return "" if rt == t else "a symbolic link"
+
+
+def trash(env: LocalEnv, dry_run: bool, full: bool, *, seams: Seams | None = None,
+          expect: dict | None = None) -> list[CleanItem]:
     """Place 3. One ``key`` item per key file in a trash (its ``.trashinfo`` goes with it).
 
     With ``full``, one more item per trash: every entry removed (``detail`` "<n> entries").
+    A trash that is a link, or whose ``files`` or ``info`` is one, or that sits outside the home it should
+    be in, is ``could-not`` (``a symbolic link``) and nothing in it is touched.
     """
     s = _seams(seams)
     items: list[CleanItem] = []
     for t in env.trashes:
         shown = _show(t, s.home)
         files, info = t / "files", t / "info"
-        if t.is_symlink() or not t.is_dir():
+        if not os.path.lexists(t):
             items.append(CleanItem("trash", shown, "not-found"))
             continue
-        keys = _trash_key_files(files) if files.is_dir() and not files.is_symlink() else []
-        for path, kind, size in keys:
-            item = _key_item("trash", path, kind, size, dry_run, s)
-            items.append(item)
-            if item.status == "cleaned":
-                try:
-                    top = path.relative_to(files).parts[0]
-                    (info / (top + ".trashinfo")).unlink(missing_ok=True)
-                except OSError:
-                    pass
-        entries = _entries(files) if files.is_dir() and not files.is_symlink() else []
-        if not full:
-            if not keys:
-                items.append(CleanItem("trash", shown, "not-found", "no key file"))
+        why = _trash_refusal(t, s)
+        if why:
+            items.append(CleanItem("trash", shown, "could-not", why))
             continue
-        n = len(entries)
-        if dry_run:
-            items.append(CleanItem("trash", shown, "would-clean", f"{n} entries"))
+        if not t.is_dir():
+            items.append(CleanItem("trash", shown, "not-found"))
             continue
-        failed = 0
-        for e in entries + _entries(info):
+        ffd = ifd = None
+        if not dry_run:  # the folders are opened once; every removal is relative to these descriptors
             try:
-                _remove_any(e)
+                dev = os.stat(t).st_dev
+                ffd = _open_dir(files, dev=dev) if files.is_dir() else None
+                ifd = _open_dir(info, dev=dev) if info.is_dir() else None
             except OSError:
-                failed += 1
-        if failed:
-            items.append(CleanItem("trash", shown, "could-not", f"{failed} entries remain"))
-        else:
-            items.append(CleanItem("trash", shown, "cleaned", f"{n} entries"))
+                for fd in (ffd, ifd):
+                    if fd is not None:
+                        os.close(fd)
+                items.append(CleanItem("trash", shown, "could-not", "a symbolic link"))
+                continue
+        try:
+            items += _trash_one(t, shown, files, ffd, ifd, dry_run, full, s, expect)
+        finally:
+            for fd in (ffd, ifd):
+                if fd is not None:
+                    os.close(fd)
     return items
 
 
-def _walk(root: Path, s: Seams, skip: list[Path], only_own: bool):
+def _unlink_info(ifd: int | None, name: str) -> None:
+    if ifd is None:
+        return
+    try:
+        os.unlink(name + ".trashinfo", dir_fd=ifd)
+    except OSError:
+        pass
+
+
+def _rel_dirs(ffd: int, parts: tuple[str, ...]) -> tuple[int, list[int]]:
+    """Open the folders on ``parts`` one by one below ``ffd``; returns the last and every one opened."""
+    opened: list[int] = []
+    cur = ffd
+    try:
+        for part in parts:
+            cur = _open_dir(part, cur)
+            opened.append(cur)
+    except BaseException:
+        for fd in opened:
+            os.close(fd)
+        raise
+    return cur, opened
+
+
+def _trash_one(t: Path, shown: str, files: Path, ffd: int | None, ifd: int | None, dry_run: bool, full: bool,
+               s: Seams, expect: dict | None) -> list[CleanItem]:
+    items: list[CleanItem] = []
+    keys = _trash_key_files(files) if files.is_dir() else []
+    for path, kind, size in keys:
+        if dry_run or ffd is None:
+            item = _key_item("trash", path, kind, size, dry_run, s, expect)
+        else:
+            rel = path.relative_to(files).parts
+            try:
+                parent, opened = _rel_dirs(ffd, rel[:-1])
+            except OSError as exc:
+                items.append(CleanItem("trash", str(path), "could-not", _why(exc), True, kind))
+                continue
+            try:
+                item = _key_item("trash", path, kind, size, dry_run, s, expect, at=(parent, rel[-1]))
+            finally:
+                for fd in opened:
+                    os.close(fd)
+        items.append(item)
+        if item.status == "cleaned" and ffd is not None:
+            top = path.relative_to(files).parts[0]
+            try:
+                os.lstat(top, dir_fd=ffd)
+            except FileNotFoundError:  # the entry is gone: its .trashinfo goes with it
+                _unlink_info(ifd, top)
+            except OSError:
+                pass
+    if not full:
+        if not keys:
+            items.append(CleanItem("trash", shown, "not-found", "no key file"))
+        return items
+    if dry_run:
+        n = len(_entries(files)) if files.is_dir() else 0
+        items.append(CleanItem("trash", shown, "would-clean", ent(n)))
+        return items
+    names = _list_fd(ffd) if ffd is not None else []
+    failed = 0
+    for name in names:
+        try:
+            _remove_at(ffd, name)
+        except OSError:
+            failed += 1
+            continue
+        _unlink_info(ifd, name)
+    if failed:
+        items.append(CleanItem("trash", shown, "could-not", f"{ent(failed)} remain"))
+    else:
+        items.append(CleanItem("trash", shown, "cleaned", ent(len(names))))
+    return items
+
+
+def _walk(root: Path, s: Seams, skip: list[Path], only_own: bool, unread: list[int]):
     """Yield (path, st) of regular files and ('kept', path, reason) markers; links never followed."""
     stack = [root]
     while stack:
@@ -233,6 +460,7 @@ def _walk(root: Path, s: Seams, skip: list[Path], only_own: bool):
         try:
             it = list(os.scandir(d))
         except OSError:
+            unread.append(1)
             continue
         for e in sorted(it, key=lambda x: x.name):
             p = Path(e.path)
@@ -247,11 +475,12 @@ def _walk(root: Path, s: Seams, skip: list[Path], only_own: bool):
             if stat.S_ISDIR(st.st_mode):
                 if any(_under(p, k) for k in skip):
                     continue
+                in_git = ".git" in d.parts or d.name == ".git" or (d / "HEAD").is_file()
                 if _is_wallet_dir(e.name):
                     yield ("kept", p, "wallet")
-                elif e.name in _SKIP_DIRS or e.name == "objects" and d.name == ".git":
+                elif e.name in _SKIP_DIRS or e.name == "objects" and in_git:
                     continue
-                elif e.name == "git-crypt" and d.name == ".git":
+                elif e.name == "git-crypt" and in_git:
                     yield ("kept", p, "proper")
                 else:
                     stack.append(p)
@@ -262,19 +491,33 @@ def _walk(root: Path, s: Seams, skip: list[Path], only_own: bool):
                     yield ("file", p, st)
 
 
+class _Items(list):
+    """The items of ``out_of_place``, with the count of folders it could not read."""
+
+    unreadable = 0
+
+
 def out_of_place(
-    env: LocalEnv, extra: list[Path], dry_run: bool, *, seams: Seams | None = None
+    env: LocalEnv, extra: list[Path], dry_run: bool, *, seams: Seams | None = None,
+    expect: dict | None = None, show_paths: bool | None = None,
 ) -> list[CleanItem]:
     """Place 4. Key files found in home, /tmp and the runtime folder, plus the ``--file`` paths.
 
     Proper places and the wallet give ``kept`` items; tracked files are ``kept`` (``tracked by git``)
-    and not counted as keys. One item per file, a file found twice once.
+    and not counted as keys; a file whose tracking cannot be told is ``kept`` (``could not tell if git
+    tracks it``). One item per file, a file found twice once. A ``--file`` path has its parent resolved
+    (``..`` and every link) and every decision runs on the resolved path; one outside home, /tmp and the
+    runtime folder is ``could-not`` (``outside this home``).
     """
     s = _seams(seams)
-    items: list[CleanItem] = []
+    show = dry_run if show_paths is None else show_paths
+    items: _Items = _Items()
     done: set[Path] = set()
-    skip = list(env.trashes) + [s.home / ".ssh", _store_dir(s)]
+    rhome = _real(s.home)
+    ssh, store = _real_ssh_store(s)
+    skip = [_real(t) for t in env.trashes] + list(env.trashes) + [s.home / ".ssh", _store_dir(s), ssh, store]
     kept_seen: set[Path] = set()
+    unread: list[int] = []
 
     def keep_proper(p: Path, what: str) -> None:
         if p in kept_seen:
@@ -289,31 +532,41 @@ def out_of_place(
         if p.is_dir() and not p.is_symlink():
             keep_proper(p, "proper")
 
-    def consider(p: Path, kind: str, size: int, named: bool = False) -> None:
+    def consider(p: Path, kind: str, size: int) -> None:
         if p in done:
             return
         done.add(p)
-        if _tracked(p, s):
+        tracked = _tracked(p, s)
+        if tracked is None:
+            items.append(CleanItem("key-file", _show(p, s.home), "kept", "could not tell if git tracks it", True, kind))
+        elif tracked:
             items.append(CleanItem("key-file", _show(p, s.home), "kept", "tracked by git", True, kind))
-            return
-        items.append(_key_item("key-file", p, kind, size, dry_run, s))
+        else:
+            items.append(_key_item("key-file", p, kind, size, dry_run, s, expect))
 
-    roots: list[tuple[Path, bool]] = [(s.home, False)]
+    roots: list[tuple[Path, bool]] = [(rhome, False)]
     for r in (s.tmp, Path(s.environ["XDG_RUNTIME_DIR"]) if s.environ.get("XDG_RUNTIME_DIR") else None):
         if r is not None and r != s.home and not r.is_symlink() and r.is_dir():
-            roots.append((r, True))
+            roots.append((_real(r), True))
     for root, own in roots:
-        for tag, p, extra_info in _walk(root, s, skip, own):
+        for tag, p, extra_info in _walk(root, s, skip, own, unread):
             if tag == "kept":
                 keep_proper(p, extra_info)
                 continue
             kind = key_kind(p, extra_info.st_size)
             if kind:
                 consider(p, kind, extra_info.st_size)
+    items.unreadable = len(unread)
 
+    in_store = lambda p: _under(p, store) or _under(p, _store_dir(s))
     for raw in extra:
-        p = Path(raw)
+        p = _resolve(raw)
         shown = _show(p, s.home)
+        if in_store(p) and not show:
+            shown = f"{_show(_store_dir(s), s.home)}/<store file>"
+        if not any(_under(p, r) for r, _own in roots):
+            items.append(CleanItem("key-file", shown, "could-not", "outside this home"))
+            continue
         try:
             st = p.lstat()
         except FileNotFoundError:
@@ -331,13 +584,19 @@ def out_of_place(
         elif p in done:
             continue
         else:
-            consider(p, key_kind(p, st.st_size) or "named file", st.st_size, True)
+            consider(p, key_kind(p, st.st_size) or "named file", st.st_size)
     return items
 
 
-def store_backups(dry_run: bool, *, seams: Seams | None = None) -> list[CleanItem]:
-    """Place 5. The ``*.bak`` files of the store folder; the store itself stays. ``key`` is false."""
+def store_backups(dry_run: bool, *, seams: Seams | None = None, expect: dict | None = None,
+                  show_paths: bool | None = None) -> list[CleanItem]:
+    """Place 5. The ``*.bak`` files of the store folder; the store itself stays. ``key`` is false.
+
+    A run names no file (``<backup file>``): the exact name shows only under the user's ``--dry-run``
+    (``show_paths``), never in the plan printed before a real run's confirmation.
+    """
     s = _seams(seams)
+    show = dry_run if show_paths is None else show_paths
     d = _store_dir(s)
     shown = _show(d, s.home)
     if d.is_symlink() or not d.is_dir():
@@ -354,13 +613,15 @@ def store_backups(dry_run: bool, *, seams: Seams | None = None) -> list[CleanIte
         return [CleanItem("store-backup", shown, "not-found", "no .bak file")]
     items = []
     for e, st in baks:
-        target = f"{shown}/{e.name}"
+        real = f"{shown}/{e.name}"
+        target = real if show else f"{shown}/<backup file>"
         if dry_run:
-            items.append(CleanItem("store-backup", target, "would-clean", f"{st.st_size} bytes"))
+            items.append(CleanItem("store-backup", target, "would-clean", f"{st.st_size} bytes", ident=_ident(e),
+                                   ekey=real))
             continue
         try:
-            _shred(e, st.st_uid == s.uid)
-            items.append(CleanItem("store-backup", target, "cleaned"))
+            detail = _shred(e, s.uid, (expect or {}).get(real))
+            items.append(CleanItem("store-backup", target, "cleaned", detail))
         except OSError as exc:
             items.append(CleanItem("store-backup", target, "could-not", _why(exc)))
     return items

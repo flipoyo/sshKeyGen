@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..gitcrypt import safe_env
 from ..keygen import KeyGenError
 
 Runner = Callable[..., "subprocess.CompletedProcess[bytes]"]
@@ -47,6 +50,28 @@ _STATUS = {
 }
 
 
+def safe_text(value: object) -> str:
+    """Text from the filesystem made safe to print: one place for every path, name and detail (S11).
+
+    ``os.fsdecode`` first, then every control character (newline, carriage return, ESC, DEL, the C1
+    controls), format character and line or paragraph separator becomes ``?``; a lone surrogate (a name
+    that is not UTF-8) shows as a ``\\udcXX`` escape; what the terminal's encoding cannot show is escaped.
+    """
+    text = os.fsdecode(value) if isinstance(value, (str, bytes, os.PathLike)) else str(value)
+    text = "".join("?" if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in text)
+    text = text.encode("utf-8", "backslashreplace").decode("utf-8")
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        return text.encode(enc, "backslashreplace").decode(enc)
+    except LookupError:
+        return text
+
+
+def ent(count: int) -> str:
+    """``1 entry`` or ``N entries``."""
+    return f"{count} entry" if count == 1 else f"{count} entries"
+
+
 class CleanCancelled(KeyGenError):
     """The user did not confirm: nothing was cleaned."""
 
@@ -71,7 +96,17 @@ class CleanItem:
     kind: str = ""
     """For key items: ``ssh private key``, ``git-crypt key``, ``sealed file``, ``store-named file`` or ``named file``."""
 
+    ident: tuple | None = field(default=None, compare=False, repr=False)
+    """For a file to overwrite: ``(st_dev, st_ino, parent realpath)`` as the plan saw it (D7); never printed."""
+
+    ekey: str = field(default="", compare=False, repr=False)
+    """The key under which the plan's ``ident`` is looked up when ``target`` is generic; never printed."""
+
     def line(self, show_paths: bool = False) -> str:
+        """The item as one line, every filesystem text through ``safe_text``."""
+        return safe_text(self._line(show_paths))
+
+    def _line(self, show_paths: bool) -> str:
         """The item as one line; a key item shows its kind in place of its path unless ``show_paths``."""
         label = _LABELS.get(self.place, self.place)
         status = _STATUS.get(self.status, self.status)
@@ -94,6 +129,8 @@ class CleanReport:
     hidden_keys: int = 0
     clipboard_entries: int = 0
     dry_run: bool = False
+    unreadable: int = 0
+    """Folders the walk could not read (counted by ``--explore``)."""
 
     @property
     def exit_code(self) -> int:
@@ -167,7 +204,7 @@ class LocalEnv:
         out.append(f"hidden keys found: {found}")
         out.append(f"clipboard history would be cleaned: {clipboard_entries} entries")
         out.append("nothing changed")
-        return out
+        return [safe_text(line) for line in out]
 
 
 @dataclass(frozen=True)
@@ -197,7 +234,8 @@ class Seams:
 def _real_run(argv: list[str], input: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
     """``subprocess.run`` without a shell, in bytes, 10 s at most; a missing program answers 127, a timeout 124."""
     try:
-        return subprocess.run(argv, input=input, capture_output=True, timeout=10, shell=False, check=False)
+        env = safe_env() if argv and argv[0] == "git" else None
+        return subprocess.run(argv, input=input, capture_output=True, timeout=10, shell=False, check=False, env=env)
     except FileNotFoundError:
         return subprocess.CompletedProcess(argv, 127, b"", b"")
     except subprocess.TimeoutExpired:

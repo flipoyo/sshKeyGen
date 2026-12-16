@@ -22,8 +22,10 @@ class Runner:
 
     def __call__(self, argv, input=None):
         self.calls.append(list(argv))
-        assert argv[:2] == ["git", "-C"] and argv[3:5] == ["ls-files", "--error-unmatch"]
-        hit = (Path(argv[2]) / argv[-1]) in self.tracked
+        assert argv[:7] == ["git", *files.GIT_SAFE, "--literal-pathspecs"][:7]
+        i = argv.index("-C")
+        assert argv[i + 2:i + 4] == ["ls-files", "--error-unmatch"] and argv[-2] == "--" and argv[-1].startswith("./")
+        hit = (Path(argv[i + 1]) / argv[-1][2:]) in self.tracked
         return subprocess.CompletedProcess(argv, 0 if hit else 1, b"", b"")
 
 
@@ -125,13 +127,15 @@ def test_store_dir_from_environ(box, tmp_path):
 def test_tracked_kept_not_counted(box):
     home, _tmp, make = box
     tr = put(home / "repo/tests/fix.ukey", b"CGSGx")
+    (home / "repo/.git").mkdir()
     stray = put(home / "repo/stray.key")
     s, env = make(tracked=[tr])
     items = out_of_place(env, [], False, seams=s)
     kept = [i for i in items if i.detail == "tracked by git"]
     assert len(kept) == 1 and kept[0].key and kept[0].status == "kept"  # key: its path is hidden outside --dry-run
     assert tr.exists() and not stray.exists()
-    assert ["git", "-C", str(tr.parent), "ls-files", "--error-unmatch", "--", "fix.ukey"] in s.run.calls
+    assert ["git", *files.GIT_SAFE, "--literal-pathspecs", "-C", str(tr.parent),
+            "ls-files", "--error-unmatch", "--", "./fix.ukey"] in s.run.calls
     # --file of a tracked file is kept too
     items = out_of_place(env, [tr], False, seams=s)
     assert [i.detail for i in items if i.status == "kept" and i.detail == "tracked by git"] == ["tracked by git"]
@@ -205,7 +209,8 @@ def test_trash_missing_and_link(box):
     victim = home / "victim"
     put(victim / "files/x.key")
     t.symlink_to(victim)
-    assert trash(env, False, True, seams=s)[0].status == "not-found"
+    item = trash(env, False, True, seams=s)[0]
+    assert (item.status, item.detail) == ("could-not", "a symbolic link")
     assert (victim / "files/x.key").exists()
 
 

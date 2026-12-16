@@ -6,6 +6,7 @@ only ``ssh-add -l``. It asks no secret and installs nothing: a missing tool is a
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -141,12 +142,18 @@ def _trashes(seams: Seams) -> list[Path]:
     return out
 
 
+def _in_home(path: Path, seams: Seams) -> bool:
+    rhome = Path(os.path.realpath(seams.home))
+    parent = Path(os.path.realpath(path.parent))
+    return parent == rhome or rhome in parent.parents
+
+
 def _histories(seams: Seams) -> list[Path]:
     candidates: list[Path] = []
     histfile = seams.environ.get("HISTFILE", "")
     if histfile:
         path = Path(histfile.replace("~", str(seams.home), 1) if histfile.startswith("~") else histfile)
-        if path.is_absolute():
+        if path.is_absolute() and _in_home(path, seams):  # a HISTFILE outside the real home is never listed (D13)
             candidates.append(path)
     candidates += [
         seams.home / ".bash_history",

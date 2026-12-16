@@ -38,15 +38,18 @@ python). `--dry-run` and `--explore` change nothing.
 
 ## What is guaranteed
 
-- Nothing is removed outside these places, and no symbolic link is followed.
+- Nothing is removed outside these places. A path you give with `--file` is resolved first (`..` and symbolic links in its folders), and one that leads outside your home, into a proper place or into the wallet is refused. `--repo DIR` must be a real folder under your home.
+- No symbolic link is followed, and a file shared with another name (a hard link) is only unlinked, never overwritten.
 - A file that git tracks is never removed, even with `--full`; it is listed as kept.
 - `~/.ssh/`, the store directory (except its `.bak` copies), `.git/git-crypt/` of an unlocked
   repository and the wallet's data are never cleaned, and are listed as kept.
 - A key file is overwritten once with random bytes, then deleted.
 - No secret is printed: no key content, no unmasked history line, no clipboard text, and no key path
   except under `--dry-run`. No clipboard text or history line is passed in a command argument.
-- A shell history line is recognised by a fixed list of patterns (`--password`, `password=`, `-p<secret>` glued to the option after `mysql` or `sshpass`, `git-crypt unlock`, tokens, private keys); `sshpass -p secret` with a space is not one of them: use `--full`.
-- The exit status is 1 when anything could not be cleaned, 0 otherwise.
+- A shell history line is recognised by a fixed list of patterns (`--password`, `password=`, `-p<secret>` glued to the option after `mysql` or `sshpass`, `git-crypt unlock`, tokens, private keys); `sshpass -p secret` with a space and `export NAME=value` where NAME holds KEY, TOKEN, SECRET or PASSWORD are recognised too; anything else, use `--full`.
+- git is run with its hooks and file-system monitor switched off, so a repository you cloned cannot run a command for you while you look (`--explore`, `--dry-run`). When genkey cannot tell whether git tracks a file, the file is kept.
+- A shell history named by `HISTFILE` outside your home is left alone. `--explore` counts the folders it could not read.
+- The exit status is 1 when anything could not be cleaned (or the question was not answered `y`), 0 otherwise.
 
 ## What is never promised
 

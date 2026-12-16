@@ -8,6 +8,7 @@ no secret and prints nothing: the command prints the report.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,15 +45,24 @@ def _home_name(path: Path, seams: Seams) -> str:
         return str(path)
 
 
-def _repos(options: CleanOptions, dry_run: bool) -> list[CleanItem]:
+def _repos(options: CleanOptions, dry_run: bool, seams: Seams) -> list[CleanItem]:
     items = []
+    rhome = Path(os.path.realpath(seams.home))
     for number, directory in enumerate(options.repos, 1):
         target = f"--repo {number}"
+        raw = Path(directory).expanduser()
+        if not os.path.lexists(raw):
+            items.append(CleanItem("repo", target, "could-not", "no such folder"))
+            continue
+        real = Path(os.path.realpath(raw))
+        if raw.is_symlink() or not raw.is_dir() or not (real == rhome or rhome in real.parents):
+            items.append(CleanItem("repo", target, "could-not", "not a folder under your home"))
+            continue
         if dry_run:
             items.append(CleanItem("repo", target, "would-clean", "git-crypt lock"))
             continue
         try:
-            report = GitCrypt.lock_all(Path(directory).expanduser())
+            report = GitCrypt.lock_all(real)
         except (GitCryptError, OSError) as error:
             items.append(CleanItem("repo", target, "could-not", str(error)))
             continue
@@ -79,26 +89,37 @@ def _agent(env: LocalEnv, dry_run: bool, seams: Seams) -> list[CleanItem]:
 def _history(env: LocalEnv, options: CleanOptions, dry_run: bool, hits: list, seams: Seams) -> list[CleanItem]:
     if not options.history:
         return []
+    out = list(history.outside_items(seams))
     if options.full:
-        return list(history.empty_all(env, dry_run, seams=seams))
+        return out + list(history.empty_all(env, dry_run, seams=seams))
     if dry_run:
-        return [CleanItem("history", f"{_home_name(hit.path, seams)}:{hit.line_no}", "would-clean", hit.masked)
-                for hit in hits]
-    return list(history.remove(hits, seams=seams))
+        return out + [CleanItem("history", f"{_home_name(hit.path, seams)}:{hit.line_no}", "would-clean", hit.masked)
+                      for hit in hits]
+    return out + list(history.remove(hits, seams=seams))
 
 
-def _pass(env: LocalEnv, options: CleanOptions, dry_run: bool, hits: list, seams: Seams) -> CleanReport:
+def _pass(env: LocalEnv, options: CleanOptions, dry_run: bool, hits: list, seams: Seams,
+          planned: CleanReport | None = None) -> CleanReport:
+    """One pass over the places; ``planned`` (the plan the user confirmed) gives what each file looked like."""
+    kw: dict = {}
+    if planned is not None:
+        expect = {(i.ekey or i.target): i.ident for i in planned.items if i.ident}
+        if expect:
+            kw = {"expect": expect}
+    hide = {"show_paths": False} if dry_run and not options.dry_run else {}  # the plan before a real run's confirmation
     items: list[CleanItem] = []
     shown, entries = clipboard.clean(env, dry_run, options.full, seams=seams)
     items += shown
-    items += files.trash(env, dry_run, options.full, seams=seams)
-    items += files.out_of_place(env, list(options.files), dry_run, seams=seams)
-    items += files.store_backups(dry_run, seams=seams)
-    items += _repos(options, dry_run)
+    items += files.trash(env, dry_run, options.full, seams=seams, **kw)
+    found = files.out_of_place(env, list(options.files), dry_run, seams=seams, **kw, **hide)
+    unreadable = getattr(found, "unreadable", 0)
+    items += found
+    items += files.store_backups(dry_run, seams=seams, **kw, **hide)
+    items += _repos(options, dry_run, seams)
     items += _agent(env, dry_run, seams)
     items += _history(env, options, dry_run, hits, seams)
     hidden = sum(1 for i in items if i.key and i.status not in ("kept", "not-found"))
-    return CleanReport(items, list(NEVER_PROMISED), hidden, entries, dry_run)
+    return CleanReport(items, list(NEVER_PROMISED), hidden, entries, dry_run, unreadable)
 
 
 def _find(env: LocalEnv, options: CleanOptions, seams: Seams) -> list:
@@ -126,4 +147,4 @@ def clean_up(env: LocalEnv, options: CleanOptions, *, seams: Seams | None = None
         return wanted
     if confirm is not None and not confirm(wanted):
         raise CleanCancelled("nothing cleaned")
-    return _pass(env, options, False, hits, seams)
+    return _pass(env, options, False, hits, seams, wanted)

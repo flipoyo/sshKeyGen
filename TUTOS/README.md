@@ -27,7 +27,7 @@ graph LR
 | keep a copy that survives a lost laptop | [03 wallet](03_wallet.md) | 5 | master password |
 | log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | key passphrase (card 05 too for a git-crypt inventory) |
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
-| leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | none |
+| leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | master password (a real clean only) |
 
 ## Where things live
 

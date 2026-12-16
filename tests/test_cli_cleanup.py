@@ -70,13 +70,13 @@ class Fake:
         self.order.append("trash")
         return [CleanItem("trash", "~/.local/share/Trash", self._status(dry_run), key=True, kind="ssh private key")]
 
-    def out(self, env, extra, dry_run, *, seams=None):
+    def out(self, env, extra, dry_run, *, seams=None, **_kw):
         self.order.append("out_of_place")
         status = "could-not" if (self.could_not and not dry_run) else self._status(dry_run)
         return [CleanItem("key-file", KEY_PATH, status, "ssh private key, 411 bytes", key=True, kind="ssh private key"),
                 CleanItem("key-file", "/home/u/repo/a.ukey", "kept", "tracked by git")]
 
-    def bak(self, dry_run, *, seams=None):
+    def bak(self, dry_run, *, seams=None, **_kw):
         self.order.append("store_backups")
         return [CleanItem("store-backup", "~/.cgs/.ukey", "not-found")]
 
@@ -211,7 +211,7 @@ def test_no_terminal_and_no_yes_refuses_and_changes_nothing(fake, capsys, monkey
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     assert cli.main(["local-memory-clean-up"]) == 1
     captured = capsys.readouterr()
-    assert captured.err.strip() == "no terminal: nothing cleaned. Run again with --yes to clean without asking"
+    assert captured.err.strip() == "no terminal: nothing cleaned. Run in a terminal, or give --yes, --email and --password-fd N"
     assert False not in fake.dry_flags and ["ssh-add", "-D"] not in fake.calls
 
 
@@ -265,6 +265,9 @@ def test_plan_lists_masked_history_lines_and_no_key_path(fake, capsys):
 
 
 def test_repo_runs_lock_all_and_reports_counts_without_a_path(fake, capsys, tmp_path, monkeypatch):
+    (fake.home / "r1").mkdir()
+    (fake.home / "r2").mkdir()
+    tmp_path = fake.home
     locked: list[Path] = []
 
     def lock_all(directory):
@@ -281,13 +284,13 @@ def test_repo_runs_lock_all_and_reports_counts_without_a_path(fake, capsys, tmp_
 
 def test_a_skipped_repo_is_could_not(fake, capsys, tmp_path, monkeypatch):
     monkeypatch.setattr(GitCrypt, "lock_all", staticmethod(lambda d: LockReport([], [(d, "dirty")], [])))
-    assert cli.main(["local-memory-clean-up", "--yes", "--repo", str(tmp_path)]) == 1
+    assert cli.main(["local-memory-clean-up", "--yes", "--repo", str(fake.home)]) == 1
     assert "unlocked repository: --repo 1: could not clean: locked 0, skipped 1" in capsys.readouterr().out
 
 
 def test_file_options_reach_the_files_place(fake, monkeypatch, tmp_path):
     seen = []
-    monkeypatch.setattr(cleanup.files, "out_of_place", lambda env, extra, dry_run, *, seams=None:
+    monkeypatch.setattr(cleanup.files, "out_of_place", lambda env, extra, dry_run, *, seams=None, **_kw:
                         seen.append(list(extra)) or [])
     cli.main(["local-memory-clean-up", "--yes", "--file", str(tmp_path / "a"), "--file", str(tmp_path / "b")])
     assert seen == [[tmp_path / "a", tmp_path / "b"]] * 2

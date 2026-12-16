@@ -118,7 +118,7 @@ def test_cliphist_selective_text_never_in_argv(tmp_path):
                     managers_running=["cliphist"])
     items, n = clean(env, False, False, seams=seams)
     it = by(items, "cliphist")
-    assert it.status == "cleaned" and it.detail == "running, 1 entries"
+    assert it.status == "cleaned" and it.detail == "running, 1 entry"
     assert n == 2 + 1
     deletes = [c for c in run.calls if c[0][:2] == ["cliphist", "delete"]]
     assert len(deletes) == 1 and deletes[0][1].startswith(b"1\t")

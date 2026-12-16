@@ -20,8 +20,20 @@ Versions follow [Semantic Versioning](https://semver.org). The version is writte
   needs `--full`).
 - A real clean asks your master password with `--email` (checked by opening the UniversalKey on this
   machine, never stored or put in an argument; `--password-fd` for scripts); `--explore` and `--dry-run`
-  ask nothing, and a machine with no UniversalKey for that e-mail is cleaned before its sealed file is removed. It installs nothing: a missing tool is a hint (`--os rhel` words it for
-  `dnf`). `~/.ssh`, the store, `.git/git-crypt/`, the wallet and any file git tracks are kept.
+  ask nothing. A machine with no UniversalKey for that e-mail cannot be cleaned, so clean first and
+  delete your sealed file afterwards. Nothing is installed: a missing tool is a hint (`--os rhel` words
+  it for `dnf`). `~/.ssh`, the store, `.git/git-crypt/`, the wallet and any file git tracks, or whose
+  tracking it cannot tell, are kept.
+- Hardening, found by red-team testers before release: a path you give with `--file` is resolved first
+  (`..` and every link) and a path outside your home, `/tmp` and the runtime folder is refused; links
+  are never followed and a file with several names (a hard link) is unlinked, never overwritten; a
+  file that changed since the plan is refused; `--repo` must be a real folder under your home, and a
+  repository whose git configuration runs a program (a filter other than git-crypt, a textconv, a hooks
+  path, an alias, an include, a credential helper...) is skipped, here and in `genkey crypt-lock`;
+  git runs with its fsmonitor, hooks and untracked cache off, so no program from a repository runs
+  during `--explore` or `--dry-run`; the trash is emptied through open directory descriptors, never by
+  resolving its path again; a `HISTFILE` outside your home is kept; every name printed is stripped of
+  raw control characters; `--password-fd` rejects a number out of range with a clear message.
 - New card [06](TUTOS/06_clean_a_machine.md), [docs/clean-up.md](docs/clean-up.md), and a last step in
   card 02. No command is removed and no sealed file, derivation string or key name changes.
 
