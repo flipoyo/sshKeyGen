@@ -6,9 +6,9 @@
 
 `genkey local-memory-clean-up` removes what handling secrets leaves on the machine it runs on, for
 the user running it: clipboard, clipboard managers' histories, trash, key files out of place, the
-store's `.bak` copies, unlocked git-crypt repositories, the ssh agent and shell history. It asks the
-operating-system password of the user running it before a real clean (not for `--explore` or `--dry-run`),
-installs nothing and reaches no other machine. It cleans what it can reach and says,
+store's `.bak` copies, unlocked git-crypt repositories, the ssh agent and shell history. It asks your
+master password before a real clean (not for `--explore` or `--dry-run`) and checks it against the
+UniversalKey on this machine, so clean a machine before you delete its sealed file there. It installs nothing and reaches no other machine. It cleans what it can reach and says,
 at the end of every run, what it cannot. The step by step is [card 06](../TUTOS/06_clean_a_machine.md).
 
 ```mermaid

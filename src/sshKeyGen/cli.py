@@ -29,7 +29,7 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                      exit status 1 if a tree was skipped: its key is still on disk)
 
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
-                                 [--password-fd N]
+                                 [--email E] [--password-fd N]
                                                                      clean what handling secrets leaves on this machine (asks no password)
 
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
@@ -255,7 +255,7 @@ def _parser() -> argparse.ArgumentParser:
     cl = sub.add_parser("crypt-lock", help="lock every unlocked git-crypt repository under DIR; asks no password")
     cl.add_argument("directory", nargs="?", default=".", metavar="DIR", help="a folder (default: .)")
     lm = sub.add_parser("local-memory-clean-up", help="clean the clipboard, trash, stray key files, agent and shell "
-                        "history of this machine; a real clean asks the operating-system password")
+                        "history of this machine; a real clean asks your master password")
     mode = lm.add_mutually_exclusive_group()
     mode.add_argument("--explore", action="store_true", help="print what this machine has; change nothing")
     mode.add_argument("--dry-run", action="store_true", help="print the plan, key files with their path; change nothing")
@@ -268,8 +268,10 @@ def _parser() -> argparse.ArgumentParser:
                     help="the system family, for the install hints (default: debian)")
     lm.add_argument("--yes", action="store_true",
                     help="do not ask for the confirmation (the password is still asked; ignored with --explore and --dry-run)")
+    lm.add_argument("--email", dest="email_opt", metavar="EMAIL",
+                    help="the e-mail of your UniversalKey (a real clean only: it checks your master password)")
     lm.add_argument("--password-fd", type=int, metavar="N",
-                    help="read the operating-system password from file descriptor N (a real clean only)")
+                    help="read the master password from file descriptor N (a real clean only)")
     return p
 
 
@@ -288,7 +290,7 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
-        return args  # no e-mail, no password
+        return args  # a real clean reads its own --email and master password (_check_requester)
     if args.command == "use":
         _merge(parser, args, "email", required=False)
         _merge(parser, args, "name", required=True)
@@ -721,40 +723,40 @@ def _plan_lines(plan, show_paths: bool) -> list[str]:
     return lines[:lines.index("not promised:")] if "not promised:" in lines else lines
 
 
-OS_PASSWORD_PROMPT = "Operating-system password for {user}: "
+def _check_requester(args: argparse.Namespace) -> str | None:
+    """Ask the person running a real clean for the master password, and check it against the UniversalKey here.
 
-
-def _check_os_password(seams, fd: int | None) -> str | None:
-    """Ask the person running a real clean for the operating-system password and check it with ``sudo``.
-
-    Returns ``None`` when it is accepted, otherwise the sentence to print (nothing is cleaned). The password is
-    read with ``getpass`` or ``--password-fd`` only (S6) and goes to ``sudo -S`` on its standard input, never in
-    an argument. ``sudo -k`` first and last means no cached credential counts and none is left behind. The root
-    user has no password to check. Never prints, logs or keeps the password.
+    Returns ``None`` when it opens this machine's UniversalKey for ``--email``, otherwise the sentence to print
+    (nothing is cleaned). The password is read with ``getpass`` or ``--password-fd`` only (S6) and kept in memory
+    for the check. A machine with no UniversalKey for that e-mail cannot be cleaned: there is nothing to check
+    against. Never prints, logs or stores the password.
     """
-    if seams.uid == 0:
-        return None
+    if not args.email_opt:
+        return "--email is required for a real clean (the e-mail of your UniversalKey): nothing cleaned"
+    fd = args.password_fd
     if fd is None and not sys.stdin.isatty():
-        return "no terminal: nothing cleaned. Give the operating-system password with --password-fd N, or run in a terminal"
-    password = _secret(OS_PASSWORD_PROMPT.format(user=getpass.getuser()), fd)
-    if not password:
-        return "no password given: nothing cleaned"
-    seams.run(["sudo", "-k"])
-    result = seams.run(["sudo", "-S", "-p", "", "-v"], input=password.encode() + b"\n")
-    seams.run(["sudo", "-k"])
-    del password
-    if result.returncode == 127:
-        return "cannot check the password: sudo is not installed here. Nothing cleaned"
-    if result.returncode != 0:
-        return "the operating-system password was not accepted (or this account may not use sudo): nothing cleaned"
+        return "no terminal: nothing cleaned. Give the master password with --password-fd N, or run in a terminal"
+    master = _secret(MASTER_PROMPT, fd)
+    try:
+        kg = KeyGen(args.email_opt, master)
+    except KeyGenError as error:  # too short, a common word...: the rule of S3, with its own sentence
+        return f"{error}: nothing cleaned"
+    refusal = "no UniversalKey on this machine opens with this e-mail and master password: nothing cleaned"
+    path = kg.universal_path()  # a wrong password or e-mail names another file, so it is simply not found
+    if not path.is_file():
+        return refusal
+    try:
+        kg.universal_open(path.read_bytes())
+    except (KeyGenError, ValueError, KeyError, TypeError):
+        return refusal
     return None
 
 
 def _clean_up(args: argparse.Namespace) -> int:
     """genkey local-memory-clean-up: explore, plan or clean this machine.
 
-    ``--explore`` and ``--dry-run`` ask nothing. A real clean asks the operating-system password first, then the
-    confirmation. No secret is printed on any line.
+    ``--explore`` and ``--dry-run`` ask nothing. A real clean asks the master password first (checked against this
+    machine's UniversalKey), then the confirmation. No secret is printed on any line.
     """
     seams = _seams()
     env = cleanup.explore(args.os_family, seams=seams)
@@ -771,7 +773,7 @@ def _clean_up(args: argparse.Namespace) -> int:
     if not args.yes and not sys.stdin.isatty():
         print("no terminal: nothing cleaned. Run again with --yes to clean without asking", file=sys.stderr)
         return 1
-    refusal = _check_os_password(seams, args.password_fd)
+    refusal = _check_requester(args)
     if refusal:
         print(refusal, file=sys.stderr)
         return 1

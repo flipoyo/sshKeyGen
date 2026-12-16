@@ -18,8 +18,9 @@ Versions follow [Semantic Versioning](https://semver.org). The version is writte
   `hidden keys found: <N>` and `clipboard history cleaned: <M> entries`, and lists what it never
   promises. Exit status 1 when anything could not be cleaned (a manager that cannot drop one entry
   needs `--full`).
-- A real clean asks the operating-system password of the user running it (checked by `sudo`, never
-  stored or put in an argument; `--password-fd` for scripts); `--explore` and `--dry-run` ask nothing. It installs nothing: a missing tool is a hint (`--os rhel` words it for
+- A real clean asks your master password with `--email` (checked by opening the UniversalKey on this
+  machine, never stored or put in an argument; `--password-fd` for scripts); `--explore` and `--dry-run`
+  ask nothing, and a machine with no UniversalKey for that e-mail is cleaned before its sealed file is removed. It installs nothing: a missing tool is a hint (`--os rhel` words it for
   `dnf`). `~/.ssh`, the store, `.git/git-crypt/`, the wallet and any file git tracks are kept.
 - New card [06](TUTOS/06_clean_a_machine.md), [docs/clean-up.md](docs/clean-up.md), and a last step in
   card 02. No command is removed and no sealed file, derivation string or key name changes.

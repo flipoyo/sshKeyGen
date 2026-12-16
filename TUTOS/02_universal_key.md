@@ -79,7 +79,7 @@ You should see: for `export` (asks a new key passphrase), the key in `~/.ssh`; f
 ```bash
 pixi run genkey local-memory-clean-up --dry-run
 ```
-Then run it without `--dry-run` (card [06](06_clean_a_machine.md)), and delete your sealed file there: `rm ~/.cgs/.ukey/*.ukey` (it stays, as it is in its proper place).
+Then run it without `--dry-run` and with `--email` (card [06](06_clean_a_machine.md): it checks your master password against your sealed file, so clean first), and only then delete your sealed file there: `rm ~/.cgs/.ukey/*.ukey`.
 You should see: the report, then `hidden keys found: <N>`.
 
 ## 7. Two stores already?

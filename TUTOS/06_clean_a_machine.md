@@ -4,7 +4,7 @@
 
 **What.** Remove the key traces a session leaves on a machine: clipboard, trash, stray key files, shell history.
 **Why.** A host that is not yours keeps what you copied and typed.
-**Who.** You, on the machine you are leaving; a real clean asks your operating-system password.
+**Who.** You, on the machine you are leaving; a real clean asks your master password.
 **How.** `--explore`, `--dry-run`, the clean-up with one question, `--full` when you want everything emptied.
 **You need:** genkey on that machine (card 01); nothing is installed for you. **Time:** 5 minutes.
 
@@ -35,15 +35,15 @@ This is the only run that shows the path of each key file, so you can check them
 ## Clean it
 
 ```bash
-pixi run genkey local-memory-clean-up
+pixi run genkey local-memory-clean-up --email me@x.org
 ```
 
-It asks your operating-system password (the one you use for `sudo`), then counts and asks once: `Clean these <N> items? [y/N]`. Only `y` or `yes` goes on. In a script, add `--yes` for the question and `--password-fd N` for the password. You should see: one line per place (`cleaned`, `not found` or `could not clean`), no path and no text, and the two last lines `hidden keys found: <N>` and `clipboard history cleaned: <M> entries`.
+It asks your master password (checked against your UniversalKey here, so give `--email`), then counts and asks once: `Clean these <N> items? [y/N]`. Only `y` or `yes` goes on. In a script, add `--yes` for the question and `--password-fd N` for the master password. You should see: one line per place (`cleaned`, `not found` or `could not clean`), no path and no text, and the two last lines `hidden keys found: <N>` and `clipboard history cleaned: <M> entries`.
 
 ## Empty everything with --full
 
 ```bash
-pixi run genkey local-memory-clean-up --full
+pixi run genkey local-memory-clean-up --full --email me@x.org
 ```
 
 `--full` empties the whole clipboard history of every manager, the whole trash and every shell history file (bash, zsh, fish, python), not only the secret-like entries. Your own history on that machine goes too. Tracked files of a git repository are never removed. You should see: the question names the history files first, then the same two last lines.
@@ -53,7 +53,7 @@ pixi run genkey local-memory-clean-up --full
 Run it on the host itself, never from your laptop over ssh. A Red Hat family host needs `--os rhel` (`debian` is the default and only words the hints).
 
 ```bash
-pixi run genkey local-memory-clean-up --os rhel --repo ~/work --yes
+pixi run genkey local-memory-clean-up --os rhel --repo ~/work --yes --email me@x.org
 ```
 
 You should see: a line `unlocked repository: --repo 1` (`cleaned` when a git-crypt tree was locked, `not found` when none was unlocked), then the report. Nothing is installed: a missing tool prints a hint such as `dnf install xsel`, and you run it yourself.
@@ -67,7 +67,7 @@ The report always ends with `not promised:` (swap, other processes, freed disk b
 | Message | What to do |
 | --- | --- |
 | `could not clean: apt install xsel` | install the tool the hint names (`dnf install xsel` with `--os rhel`), run again |
-| `nothing cleaned` | you did not answer `y`, or the password was refused (your account must be allowed `sudo`): run again |
+| `nothing cleaned` | you did not answer `y`, or no UniversalKey here opens with that e-mail and password (clean before deleting the sealed file): run again |
 | `could not clean selectively: use --full` | the manager cannot drop one entry: run with `--full` |
 
 ## Next

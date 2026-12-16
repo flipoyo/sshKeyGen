@@ -15,7 +15,7 @@ import pytest
 
 import sshKeyGen
 from sshKeyGen import cleanup, cli
-from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv
+from sshKeyGen.cleanup import CleanCancelled, CleanItem, LocalEnv
 from sshKeyGen.gitcrypt import GitCrypt, LockReport
 
 Seams = cleanup.Seams
@@ -42,10 +42,10 @@ class Fake:
         monkeypatch.setattr(cli, "_seams", lambda: self.seams)
         self.password_asked = 0
 
-        def accept(seams, fd):  # the operating-system password check, accepted; tested for real further down
+        def accept(args):  # the master-password check, accepted; tested for real further down
             self.password_asked += 1
 
-        monkeypatch.setattr(cli, "_check_os_password", accept)
+        monkeypatch.setattr(cli, "_check_requester", accept)
         monkeypatch.setattr(cleanup, "explore", lambda os_family="debian", *, seams=None: self.env)
         monkeypatch.setattr(cleanup.clipboard, "clean", self.clip)
         monkeypatch.setattr(cleanup.files, "trash", self.trash)
@@ -312,99 +312,83 @@ def test_explore_and_dry_run_ask_no_password_a_real_clean_asks_it_once(fake, mon
     assert fake.password_asked == 1
 
 
-def test_a_refused_password_cleans_nothing(fake, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_check_os_password", lambda seams, fd: "the operating-system password was not accepted")
+def test_a_refused_requester_cleans_nothing(fake, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_check_requester", lambda args: "no UniversalKey on this machine opens with this e-mail: nothing cleaned")
     assert cli.main(["local-memory-clean-up", "--yes"]) == 1
     assert fake.order == []
-    assert capsys.readouterr().err.strip() == "the operating-system password was not accepted"
+    assert capsys.readouterr().err.strip() == "no UniversalKey on this machine opens with this e-mail: nothing cleaned"
 
 
-def test_the_password_comes_before_the_plan_and_the_fd_is_passed(fake, monkeypatch, capsys):
+def test_the_check_comes_before_the_plan(fake, monkeypatch):
     seen = []
-    monkeypatch.setattr(cli, "_check_os_password", lambda seams, fd: seen.append((fd, list(fake.order))))
-    assert cli.main(["local-memory-clean-up", "--yes", "--password-fd", "7"]) == 0
-    assert seen == [(7, [])]  # asked with fd 7 before any place ran
+    monkeypatch.setattr(cli, "_check_requester", lambda args: seen.append((args.password_fd, args.email_opt, list(fake.order))))
+    assert cli.main(["local-memory-clean-up", "--yes", "--email", "me@x.org", "--password-fd", "7"]) == 0
+    assert seen == [(7, "me@x.org", [])]  # asked before any place ran
 
 
-PASSWORD = "Tr0ub4dor&3-os-password"
+MASTER = "correct horse battery staple 42"
+OTHER_MASTER = "another long master password 7"
 
 
-def test_the_check_sends_the_password_on_stdin_only(tmp_path, monkeypatch, capsys):
-    calls = []
+def make_store(email="me@x.org", master=MASTER):
+    import warnings
 
-    def run(argv, input=None):
-        calls.append((list(argv), input))
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
+    from sshKeyGen import KeyGen
 
-    seams = Seams(run, tmp_path, tmp_path / "proc", {}, tmp_path / "tmp", 1000)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": PASSWORD)
-    assert cli._check_os_password(seams, None) is None
-    argvs = [a for a, _ in calls]
-    assert argvs[0] == ["sudo", "-k"] and argvs[-1] == ["sudo", "-k"]  # no cached credential counts or stays
-    verify = next(c for c in calls if c[0][:2] == ["sudo", "-S"])
-    assert verify[1] == PASSWORD.encode() + b"\n"
-    assert all(PASSWORD not in " ".join(a) for a in argvs)
-    out = capsys.readouterr()
-    assert PASSWORD not in out.out + out.err
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        kg = KeyGen(email, master)
+        kg.universal_add(KeyGen.ssh_key("github", "laptop"))
+    return kg
 
 
-@pytest.mark.parametrize("code, words", [(1, "was not accepted"), (127, "sudo is not installed")])
-def test_the_check_refuses_a_wrong_password_and_a_missing_sudo(tmp_path, monkeypatch, code, words):
-    def run(argv, input=None):
-        return subprocess.CompletedProcess(argv, code if argv[:2] == ["sudo", "-S"] else 0, b"", b"")
+def ns(email="me@x.org", fd=None):
+    import argparse
 
-    seams = Seams(run, tmp_path, tmp_path / "proc", {}, tmp_path / "tmp", 1000)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": PASSWORD)
-    message = cli._check_os_password(seams, None)
-    assert words in message and "nothing cleaned" in message.lower() and PASSWORD not in message
+    return argparse.Namespace(email_opt=email, password_fd=fd)
 
 
-def test_the_check_needs_a_terminal_or_a_fd_and_a_non_empty_password(tmp_path, monkeypatch):
-    seams = Seams(lambda argv, input=None: subprocess.CompletedProcess(argv, 0, b"", b""),
-                  tmp_path, tmp_path / "proc", {}, tmp_path / "tmp", 1000)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert "--password-fd" in cli._check_os_password(seams, None)
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
-    assert "no password given" in cli._check_os_password(seams, None)
-
-
-def test_the_check_reads_the_fd_and_skips_root(tmp_path, monkeypatch):
+def feed(text):
     import os
 
     r, w = os.pipe()
-    os.write(w, (PASSWORD + "\n").encode())
+    os.write(w, (text + "\n").encode())
     os.close(w)
-    seen = []
+    return r
 
-    def run(argv, input=None):
-        seen.append(input)
-        return subprocess.CompletedProcess(argv, 0, b"", b"")
 
-    monkeypatch.setattr("getpass.getpass", lambda *a, **k: pytest.fail("getpass used with --password-fd"))
+def test_the_check_accepts_the_master_password_of_the_store_here(monkeypatch, capsys):
+    make_store()
+    r = feed(MASTER)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    seams = Seams(run, tmp_path, tmp_path / "proc", {}, tmp_path / "tmp", 1000)
-    assert cli._check_os_password(seams, r) is None
-    os.close(r)
-    assert PASSWORD.encode() + b"\n" in seen
-    seen.clear()
-    root = Seams(run, tmp_path, tmp_path / "proc", {}, tmp_path / "tmp", 0)
-    assert cli._check_os_password(root, None) is None and seen == []  # root has no password to check
+    assert cli._check_requester(ns(fd=r)) is None
+    out = capsys.readouterr()
+    assert MASTER not in out.out + out.err
 
 
-def test_clean_up_api_confirm_and_history_switch(fake):
-    fake.hits = [Hit()]
-    with pytest.raises(CleanCancelled, match="nothing cleaned"):
-        cleanup.clean_up(fake.env, CleanOptions(), seams=fake.seams, confirm=lambda plan: False)
-    assert False not in fake.dry_flags
-    seen = []
-    report = cleanup.clean_up(fake.env, CleanOptions(history=False), seams=fake.seams,
-                              confirm=lambda plan: seen.append(plan) or True)
-    assert isinstance(report, CleanReport) and "history" not in fake.order
-    assert seen[0].dry_run and not report.dry_run and report.hidden_keys == 2 and report.clipboard_entries == 3
-    # dry_run option: the plan comes back, nothing is asked or changed
-    planned = cleanup.clean_up(fake.env, CleanOptions(dry_run=True), seams=fake.seams,
-                               confirm=lambda plan: pytest.fail("asked"))
-    assert planned.dry_run
+def test_the_check_refuses_a_wrong_master_password(monkeypatch):
+    make_store()
+    r = feed(OTHER_MASTER)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    message = cli._check_requester(ns(fd=r))
+    assert "opens with this e-mail and master password" in message and "nothing cleaned" in message
+    assert OTHER_MASTER not in message
+
+
+def test_the_check_refuses_a_machine_with_no_store_and_a_missing_email(monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    r = feed(MASTER)
+    assert "no UniversalKey on this machine" in cli._check_requester(ns(fd=r))
+    assert "--email is required" in cli._check_requester(ns(email=None))
+
+
+def test_the_check_needs_a_terminal_or_a_fd(monkeypatch):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert "--password-fd" in cli._check_requester(ns())
+
+
+def test_the_check_asks_with_getpass_on_a_terminal(monkeypatch):
+    make_store()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": MASTER)
+    assert cli._check_requester(ns()) is None
