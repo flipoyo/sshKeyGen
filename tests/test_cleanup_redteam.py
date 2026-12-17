@@ -290,7 +290,7 @@ def test_d7_clean_up_passes_the_plan_to_the_real_pass(box, monkeypatch):
     def swapping(env_, extra, dry_run, *, seams=None, expect=None, **_kw):
         if not dry_run:
             assert expect and any(v for v in expect.values())
-            os.replace(put(home / "new", b"-----BEGIN X PRIVATE KEY-----\nNEW"), k)
+            os.replace(put(home / "new", b"-----BEGIN OPENSSH PRIVATE KEY-----\nNEW"), k)
         return real(env_, extra, dry_run, seams=seams, expect=expect)
 
     monkeypatch.setattr(cleanup.files, "out_of_place", swapping)

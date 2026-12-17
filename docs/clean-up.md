@@ -29,6 +29,7 @@ graph TD
 5. The `.bak` copies in the store directory (`~/.cgs/.ukey`).
 6. The repositories named with `--repo`, locked as `genkey crypt-lock` does.
 7. The ssh agent, emptied with `ssh-add -D`.
+   A real clean unloads the keys from the ssh-agent's memory (`ssh-add -D`; no key file is touched). Over `ssh -A` the agent seen on the host is the one of the machine you came from, so its keys are unloaded too.
 8. The shell histories.
 
 Without `--full` it removes the secret-like clipboard entries, the key files found in the trash and the
@@ -38,7 +39,7 @@ python). `--dry-run` and `--explore` change nothing.
 
 ## What is guaranteed
 
-- Nothing is removed outside these places. A path you give with `--file` is resolved first (`..` and symbolic links in its folders), and one that leads outside your home, into a proper place or into the wallet is refused. `--repo DIR` must be a real folder under your home.
+- Nothing is removed outside these places, and no private key other than ssh's or git-crypt's unless you name it. A path you give with `--file` is resolved first (`..` and symbolic links in its folders), and one that leads outside your home, into a proper place or into the wallet is refused. `--repo DIR` must be a real folder under your home.
 - No symbolic link is followed, and a file shared with another name (a hard link) is only unlinked, never overwritten.
 - A file that git tracks is never removed, even with `--full`; it is listed as kept.
 - `~/.ssh/`, the store directory (except its `.bak` copies), `.git/git-crypt/` of an unlocked
@@ -74,6 +75,8 @@ and `greenclip`.
 - A manager that cannot remove one entry: reported `could not clean selectively: use --full`.
 - A manager that is not running but has a history file: reported (`on disk only`, with the count of
   entries); `--full` removes the file.
+- A history file or folder whose real path is outside your home (through `XDG_DATA_HOME`,
+  `XDG_CACHE_HOME` or a linked folder): reported `kept`, `outside this home`, never removed, even with `--full`.
 - No manager found: reported `not found`. A session with no display (a terminal, ssh) has no
   clipboard to clean.
 
@@ -86,10 +89,19 @@ a `.kdbx` file, and the folders `.password-store`, `keyrings`, `Bitwarden`, `1Pa
 
 ## What counts as key material
 
-A file whose first bytes are `-----BEGIN ` with `PRIVATE KEY` (OpenSSH, RSA, EC, PGP); a git-crypt
-key (not an encrypted file of a git-crypt repository); a sealed file starting with `CGSG`; a file
-named `*.ukey`, `*.ukey.bak` or `*.crypt.ukey`; and any file you name with `--file PATH`. Only the
-first 256 bytes of a file of 1 MiB or less are read.
+By default only ssh keys, git-crypt keys and copies of your sealed files are removed; any other
+private key is listed and left alone unless you name it with `--file PATH`. Only the first 256 bytes
+of a file of 1 MiB or less are read.
+
+- An ssh key: a file starting with `-----BEGIN OPENSSH PRIVATE KEY-----`, or with
+  `-----BEGIN RSA PRIVATE KEY-----`, `EC` or `DSA` when its name starts with `id_` or a `<name>.pub` sits beside it.
+- A git-crypt key (not an encrypted file of a git-crypt repository); a sealed file starting with
+  `CGSG`; a file named `*.ukey`, `*.ukey.bak` or `*.crypt.ukey` out of the store.
+- Any other private key (`BEGIN PRIVATE KEY`, `BEGIN ENCRYPTED PRIVATE KEY`, a PGP private key block,
+  an RSA, EC or DSA key that does not look like ssh's): `kept`, `other private key: not touched (name
+  it with --file to remove it)`, not counted in `hidden keys found`, in your files and in the trash,
+  even with `--full`. `--dry-run` shows its path; a real run shows only the kind.
+- Any file you name with `--file PATH`, with the same protections as above.
 
 ## Missing tools, Debian and RHEL
 

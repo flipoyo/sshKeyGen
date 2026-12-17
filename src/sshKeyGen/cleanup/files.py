@@ -3,6 +3,10 @@
 Key content is never read beyond the first 256 bytes and never printed. A key file is removed by one
 pass of random bytes over its whole size, fsync, unlink. Nothing here follows a symbolic link, enters
 a proper place or the wallet, or removes a file tracked by git (S11).
+
+Key material removed by default is only an ssh private key, a git-crypt key and a sealed-file copy
+(owner, D1 of LocalMemoryCleanUpCheck): any other private key (TLS, PGP, another project's) is kept,
+reported, not counted, and removed only when the user names it with ``--file``.
 """
 from __future__ import annotations
 
@@ -14,7 +18,7 @@ from pathlib import Path
 from ..gitcrypt import GIT_SAFE
 from .report import CleanItem, LocalEnv, Seams, ent
 
-__all__ = ["key_kind", "out_of_place", "store_backups", "trash"]
+__all__ = ["OTHER_KEY", "OTHER_KEY_DETAIL", "key_kind", "out_of_place", "store_backups", "trash"]
 
 MAX_SCAN = 1024 * 1024
 _SKIP_DIRS = {".cache", "node_modules", ".pixi"}
@@ -22,6 +26,12 @@ _WALLET_EXACT = {".password-store", "keyrings"}
 _WALLET_FOLD = {"bitwarden", "1password", "proton pass", "protonpass"}
 _GITCRYPT_KEY = b"\x00GITCRYPTKEY"
 _NAME_SUFFIXES = (".ukey", ".ukey.bak", ".crypt.ukey")
+_OPENSSH = b"-----BEGIN OPENSSH PRIVATE KEY-----"
+_PEM_SSH = tuple(b"-----BEGIN %s PRIVATE KEY-----" % alg for alg in (b"RSA", b"EC", b"DSA"))
+
+OTHER_KEY = "other private key"
+"""The kind of a private key that is not ssh's: kept, never counted, removed only with ``--file``."""
+OTHER_KEY_DETAIL = "other private key: not touched (name it with --file to remove it)"
 
 
 def _seams(seams: Seams | None) -> Seams:
@@ -61,8 +71,18 @@ class _Refused(OSError):
         super().__init__(errno.EINVAL, reason)
 
 
+def _looks_ssh(path: Path) -> bool:
+    """A PEM RSA, EC or DSA key is an ssh key when its name starts with ``id_`` or ``<name>.pub`` sits beside it."""
+    return path.name.startswith("id_") or os.path.lexists(path.with_name(path.name + ".pub"))
+
+
 def key_kind(path: Path, size: int | None = None) -> str:
-    """The kind of key material ``path`` is (a regular file), or ``""``. Reads at most 256 bytes."""
+    """The kind of key material ``path`` is (a regular file), or ``""``. Reads at most 256 bytes.
+
+    ``ssh private key`` (an OpenSSH key; a PEM RSA, EC or DSA key named ``id_*`` or with a ``.pub``
+    sibling), ``git-crypt key``, ``sealed file``, ``store-named file``; any other private key is
+    ``OTHER_KEY``, which the callers keep.
+    """
     name = path.name
     if name.endswith(_NAME_SUFFIXES):
         return "store-named file"
@@ -78,8 +98,12 @@ def key_kind(path: Path, size: int | None = None) -> str:
             os.close(fd)
     except OSError:
         return ""
-    if head.startswith(b"-----BEGIN ") and b"PRIVATE KEY" in head:
+    if head.startswith(_OPENSSH):
         return "ssh private key"
+    if head.startswith(_PEM_SSH) and _looks_ssh(path):
+        return "ssh private key"
+    if head.startswith(b"-----BEGIN ") and b"PRIVATE KEY" in head:
+        return OTHER_KEY
     if head.startswith(_GITCRYPT_KEY):
         return "git-crypt key"
     if head.startswith(b"CGSG"):
@@ -336,7 +360,9 @@ def trash(env: LocalEnv, dry_run: bool, full: bool, *, seams: Seams | None = Non
           expect: dict | None = None) -> list[CleanItem]:
     """Place 3. One ``key`` item per key file in a trash (its ``.trashinfo`` goes with it).
 
-    With ``full``, one more item per trash: every entry removed (``detail`` "<n> entries").
+    Another private key (``OTHER_KEY``) is a ``kept`` item, ``key`` false, and the trash entry holding it
+    stays, even with ``full``. With ``full``, one more item per trash: every other entry removed
+    (``detail`` "<n> entries").
     A trash that is a link, or whose ``files`` or ``info`` is one, or that sits outside the home it should
     be in, is ``could-not`` (``a symbolic link``) and nothing in it is touched.
     """
@@ -403,7 +429,13 @@ def _rel_dirs(ffd: int, parts: tuple[str, ...]) -> tuple[int, list[int]]:
 def _trash_one(t: Path, shown: str, files: Path, ffd: int | None, ifd: int | None, dry_run: bool, full: bool,
                s: Seams, expect: dict | None) -> list[CleanItem]:
     items: list[CleanItem] = []
-    keys = _trash_key_files(files) if files.is_dir() else []
+    found = _trash_key_files(files) if files.is_dir() else []
+    keys = [k for k in found if k[1] != OTHER_KEY]
+    held: set[str] = set()  # the top-level entries holding another private key: kept, even with --full
+    for path, kind, _size in found:
+        if kind == OTHER_KEY:
+            held.add(path.relative_to(files).parts[0])
+            items.append(CleanItem("trash", str(path), "kept", OTHER_KEY_DETAIL, False, OTHER_KEY))
     for path, kind, size in keys:
         if dry_run or ffd is None:
             item = _key_item("trash", path, kind, size, dry_run, s, expect)
@@ -433,10 +465,10 @@ def _trash_one(t: Path, shown: str, files: Path, ffd: int | None, ifd: int | Non
             items.append(CleanItem("trash", shown, "not-found", "no key file"))
         return items
     if dry_run:
-        n = len(_entries(files)) if files.is_dir() else 0
+        n = len([e for e in _entries(files) if e.name not in held]) if files.is_dir() else 0
         items.append(CleanItem("trash", shown, "would-clean", ent(n)))
         return items
-    names = _list_fd(ffd) if ffd is not None else []
+    names = [n for n in (_list_fd(ffd) if ffd is not None else []) if n not in held]
     failed = 0
     for name in names:
         try:
@@ -505,7 +537,8 @@ def out_of_place(
 
     Proper places and the wallet give ``kept`` items; tracked files are ``kept`` (``tracked by git``)
     and not counted as keys; a file whose tracking cannot be told is ``kept`` (``could not tell if git
-    tracks it``). One item per file, a file found twice once. A ``--file`` path has its parent resolved
+    tracks it``). Another private key is ``kept`` (``OTHER_KEY_DETAIL``, ``key`` false, not counted) unless a
+    ``--file`` path names it. One item per file, a file found twice once. A ``--file`` path has its parent resolved
     (``..`` and every link) and every decision runs on the resolved path; one outside home, /tmp and the
     runtime folder is ``could-not`` (``outside this home``).
     """
@@ -532,17 +565,30 @@ def out_of_place(
         if p.is_dir() and not p.is_symlink():
             keep_proper(p, "proper")
 
+    others: dict[Path, int] = {}  # another private key found by the walk -> the index of its kept item
+
+    def judge(p: Path, kind: str, size: int) -> CleanItem:
+        tracked = _tracked(p, s)
+        if tracked is None:
+            return CleanItem("key-file", _show(p, s.home), "kept", "could not tell if git tracks it", True, kind)
+        if tracked:
+            return CleanItem("key-file", _show(p, s.home), "kept", "tracked by git", True, kind)
+        return _key_item("key-file", p, kind, size, dry_run, s, expect)
+
     def consider(p: Path, kind: str, size: int) -> None:
         if p in done:
             return
         done.add(p)
-        tracked = _tracked(p, s)
-        if tracked is None:
-            items.append(CleanItem("key-file", _show(p, s.home), "kept", "could not tell if git tracks it", True, kind))
-        elif tracked:
-            items.append(CleanItem("key-file", _show(p, s.home), "kept", "tracked by git", True, kind))
+        if p in others:  # named with --file: the user's choice replaces the kept line
+            items[others.pop(p)] = judge(p, kind, size)
         else:
-            items.append(_key_item("key-file", p, kind, size, dry_run, s, expect))
+            items.append(judge(p, kind, size))
+
+    def keep_other(p: Path) -> None:
+        if p in others or p in done:
+            return
+        others[p] = len(items)
+        items.append(CleanItem("key-file", _show(p, s.home), "kept", OTHER_KEY_DETAIL, False, OTHER_KEY))
 
     roots: list[tuple[Path, bool]] = [(rhome, False)]
     for r in (s.tmp, Path(s.environ["XDG_RUNTIME_DIR"]) if s.environ.get("XDG_RUNTIME_DIR") else None):
@@ -554,7 +600,9 @@ def out_of_place(
                 keep_proper(p, extra_info)
                 continue
             kind = key_kind(p, extra_info.st_size)
-            if kind:
+            if kind == OTHER_KEY:
+                keep_other(p)
+            elif kind:
                 consider(p, kind, extra_info.st_size)
     items.unreadable = len(unread)
 

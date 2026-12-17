@@ -7,6 +7,7 @@ Items carry only counts and manager names.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -251,11 +252,21 @@ def _disk_count(path: Path) -> int:
     return xml if xml else len([x for x in data.split(b"\n") if x.strip()])
 
 
-def _on_disk(name, path: Path, dry_run, full):
+def _in_home(path: Path, home: Path) -> bool:
+    """True when the real path of ``path`` (every link of its folders resolved) is under the real home."""
+    real, rhome = Path(os.path.realpath(path)), Path(os.path.realpath(home))
+    return real == rhome or rhome in real.parents
+
+
+def _on_disk(name, path: Path, dry_run, full, home: Path):
+    """A manager's history on disk; one found through ``XDG_DATA_HOME`` or ``XDG_CACHE_HOME`` outside the real
+    home is ``kept`` (``outside this home``), never removed, even with ``full`` (owner, D3)."""
     if path.is_symlink():
         return _item(name, "could-not", "history path is a symbolic link, not touched"), 0
     if not path.exists():
         return _item(name, "not-found"), 0
+    if not _in_home(path, home):
+        return _item(name, "kept", "outside this home"), 0
     n = _disk_count(path)
     if not full:
         return _item(name, "could-not", f"on disk only, {ent(n)}: use --full"), 0
@@ -287,7 +298,7 @@ def clean(env: LocalEnv, dry_run: bool, full: bool, *, seams: Seams | None = Non
         if running:
             item, n = _running(name, env, dry_run, full, s.run)
         elif path is not None:
-            item, n = _on_disk(name, Path(path), dry_run, full)
+            item, n = _on_disk(name, Path(path), dry_run, full, s.home)
         else:
             continue
         seen = True

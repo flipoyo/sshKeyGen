@@ -94,7 +94,8 @@ class CleanItem:
     key: bool = False
     """A hidden key: counted by ``hidden keys found``."""
     kind: str = ""
-    """For key items: ``ssh private key``, ``git-crypt key``, ``sealed file``, ``store-named file`` or ``named file``."""
+    """For key items: ``ssh private key``, ``git-crypt key``, ``sealed file``, ``store-named file``, ``named file``
+    or ``other private key`` (named with ``--file``). A kept other private key has this kind and ``key`` false."""
 
     ident: tuple | None = field(default=None, compare=False, repr=False)
     """For a file to overwrite: ``(st_dev, st_ino, parent realpath)`` as the plan saw it (D7); never printed."""
@@ -107,9 +108,15 @@ class CleanItem:
         return safe_text(self._line(show_paths))
 
     def _line(self, show_paths: bool) -> str:
-        """The item as one line; a key item shows its kind in place of its path unless ``show_paths``."""
+        """The item as one line; a key item shows its kind in place of its path unless ``show_paths``.
+
+        A file kept with a kind but not counted (another private key) shows no path unless ``show_paths``:
+        its detail names the kind.
+        """
         label = _LABELS.get(self.place, self.place)
         status = _STATUS.get(self.status, self.status)
+        if not self.key and self.kind and not show_paths:
+            return f"{label}: {status}: {self.detail}" if self.detail else f"{label}: {self.kind}: {status}"
         if self.key and not show_paths:
             text = f"{label}: {self.kind}: {status}"
             return f"{text}: {self.detail}" if self.detail else text

@@ -42,6 +42,10 @@ It asks your master password, then prints the plan, then asks once: `Clean these
 
 You should see: one line per place (`cleaned`, `not found`, `kept` or `could not clean`). It shows the kind of each key file and never its path or content; a kept folder such as `~/.ssh` and a history line with its secret hidden as `****` may appear. It ends with `hidden keys found: <N>` and `clipboard history cleaned: <M> entries`.
 
+By default it removes only ssh keys, git-crypt keys and copies of your sealed files; any other private key (TLS, PGP, another project's) is listed as `other private key: not touched` and left alone unless you name it with `--file PATH`.
+
+A real clean also unloads the keys from the ssh-agent's memory (`ssh-add -D`; no key file is touched). Over `ssh -A` the agent seen on the host is the one of the machine you came from, so its keys are unloaded too.
+
 ## Empty everything with --full
 
 ```bash
