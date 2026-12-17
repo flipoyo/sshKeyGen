@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sshKeyGen"
-version = "1.3.0"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pixi.toml
+version = "1.3.1"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pixi.toml
 description = "ssh keys from one login and one password, compatible with atCGS"
 readme = "README.md"
 license = "Apache-2.0"

@@ -3,6 +3,25 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 1.3.1
+
+- `genkey local-memory-clean-up` now removes, by default, only ssh keys (an OpenSSH key, or an RSA,
+  EC or DSA PEM key named `id_*` or with a `.pub` beside it), git-crypt keys and copies of your sealed
+  files. Any other private key (a TLS key, a PGP key, another project's key) is listed as `kept`,
+  `other private key: not touched (name it with --file to remove it)`, is not counted in
+  `hidden keys found`, and stays where it is, in your files and in the trash, even with `--full`
+  (its trash entry and its `.trashinfo` stay too). Name it with `--file PATH` to remove it, with every
+  protection of a named file. `--dry-run` shows its path; a real run shows only the kind.
+- A clipboard manager history whose real path is outside your home (through `XDG_DATA_HOME`,
+  `XDG_CACHE_HOME` or a linked folder) is reported `kept`, `outside this home`, and never removed,
+  even with `--full`.
+- Card 06 and `docs/clean-up.md` say that a real clean unloads the keys of the ssh-agent
+  (`ssh-add -D`; no key file is touched), and that over `ssh -A` these are the keys of the machine you
+  came from.
+- Why: a real clean with 1.3.0 on a laptop, on 2026-12-17, removed every file starting with a private
+  key header, among them the TLS test keys shipped inside Python installations. The two count lines,
+  the option names and the exit codes are unchanged.
+
 ## 1.3.0
 
 - New command `genkey local-memory-clean-up` (`--explore`, `--dry-run`, `--full`, `--file`, `--repo`,
