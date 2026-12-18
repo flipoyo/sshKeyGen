@@ -24,6 +24,7 @@ password is never stored in the wallet. `push` runs only when you ask, never by 
 Once: install `bw`, run `bw login`, then unlock it and export the line it prints.
 
 ```bash
+bw login
 bw unlock
 export BW_SESSION="..."   # the line bw unlock printed
 pixi run genkey wallet push
