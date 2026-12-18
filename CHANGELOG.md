@@ -3,6 +3,22 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 1.4.0
+
+- New command `genkey wallet push` and `genkey wallet pull --email EMAIL` (`--wallet NAME`,
+  `--password-fd N` for pull): copy your sealed files (`<uid>.ukey`, `<uid>.crypt.ukey`, never a
+  `.bak`) to one Bitwarden entry named `genkey sealed files`, and bring them back. Only Bitwarden
+  (`bw`) is supported now. `push` asks no password and runs only when you ask. `pull` asks your master
+  password once, checks that each file opens before touching anything, keeps the file it replaces as
+  `.bak`, and refuses to write inside a git work tree.
+- genkey holds no secret of the wallet: it uses the `BW_SESSION` that `bw unlock` already gave your
+  shell, never asks, prints or stores it. Sealed bytes pass through `bw` only in a private temporary
+  folder, removed whatever happens. Without `bw`, or with it locked, the command says so and does
+  nothing. Every other command is unchanged.
+- New module `sshKeyGen.wallet` (`WalletAdapter`, `BitwardenAdapter`, `WalletError`, `get_adapter`,
+  `push_sealed`, `pull_sealed`); `keygen.py` does not import it. Card 03 and the README follow.
+  AdditionalSpecs 2.4 and rule S12 hold the contract.
+
 ## 1.3.1
 
 - `genkey local-memory-clean-up` now removes, by default, only ssh keys (an OpenSSH key, or an RSA,

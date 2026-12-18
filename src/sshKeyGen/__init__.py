@@ -31,8 +31,25 @@ from sshKeyGen.keygen import (
     key_name,
 )
 
+try:  # the wallet adapters import keygen, never the reverse; absent only in a trimmed copy
+    from sshKeyGen.wallet import (
+        ENTRY_NAME,
+        WALLETS,
+        BitwardenAdapter,
+        WalletAdapter,
+        WalletError,
+        get_adapter,
+        pull_sealed,
+        push_sealed,
+    )
+except ImportError:  # pragma: no cover
+    pass
+
 __all__ = [
     "CRYPT_INFO",
+    "ENTRY_NAME",
+    "WALLETS",
+    "BitwardenAdapter",
     "CleanCancelled",
     "CleanItem",
     "CleanOptions",
@@ -49,6 +66,8 @@ __all__ = [
     "StoreFile",
     "UniversalKeyError",
     "UseReport",
+    "WalletAdapter",
+    "WalletError",
     "__version__",
     "check_key_passphrase",
     "check_not_master_password",
@@ -56,6 +75,9 @@ __all__ = [
     "clean_up",
     "derive",
     "explore",
+    "get_adapter",
     "key_name",
+    "pull_sealed",
+    "push_sealed",
     "read_host",
 ]

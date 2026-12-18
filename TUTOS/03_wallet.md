@@ -4,84 +4,74 @@
 
 **What it is.** A copy of your sealed files in your password manager, so a lost disk loses nothing.
 **Who for.** Anyone who made a UniversalKey ([02](02_universal_key.md)).
-**You need.** A wallet with file attachments, and your master password in your head.
-**Time.** 5 minutes.
+**You need.** Your master password in your head; for the one command, Bitwarden with its `bw` tool.
+**Time.** 1 minute with `genkey wallet`, 5 by hand.
 **Result.** A wallet entry you can restore and check on a new machine.
 
 ```mermaid
 graph LR
-    A["1 Find files<br/>YOU ARE HERE"] --> B["2 Fill the entry"]
-    B --> C["3 Refresh"]
-    C --> D["4 Restore"]
-    D --> E["5 Check"]
+    A["1 One command<br/>YOU ARE HERE"] --> B["2 Restore"]
+    B --> C["3 Check"]
+    A -.->|"or by hand"| M["Manual copy"]
+    M --> B
 ```
 
-## 1. Find the files
+genkey never holds the wallet's secret: only your sealed files leave the machine, and your master
+password is never stored in the wallet. `push` runs only when you ask, never by itself.
+
+## 1. Copy to the wallet (Bitwarden)
+
+Once: install `bw`, run `bw login`, then unlock it and export the line it prints.
 
 ```bash
-pixi run genkey where
+bw unlock
+export BW_SESSION="..."   # the line bw unlock printed
+pixi run genkey wallet push
 ```
 
-You should see: `copy to your wallet:` then file names.
-Attach every file listed (just `<uid>.ukey` if you never used git-crypt, card 05).
+You should see: `pushed <name>` for each file, then `wallet: bitwarden, entry "genkey sealed files", <n> file(s)`.
+It asks no password. Run it again after each addition to your UniversalKey (or crypt store, card 05).
+`--wallet NAME` picks the wallet; Bitwarden is the only one now.
 
-`ls ~/.cgs/.ukey` also shows `.bak` files: never attach them.
+## 2. Restore on a new machine
 
-## 2. Fill the wallet entry
-
-Attach the files step 1 listed. In the note write the e-mail they open with and today's date.
-
-Two e-mails mean two `.ukey` files and two entries: `where` does not say which file belongs to
-which e-mail, so note it now (test with `list --email E --file=PATH`).
-
-NEVER put the master password beside them: keep it in your memory, or in
-a separate entry under another lock. Never attach a `.bak`.
+With `bw` unlocked as above, pull. It asks your master password once and checks that each file
+opens before it replaces anything; a file it replaces stays as `<name>.bak`.
 
 ```bash
-ls -l ~/.cgs/.ukey
+pixi run genkey wallet pull --email me@x.org
 ```
 
-You should see: your files, mode `-rw-------`.
+You should see: `pulled <name> (new)` or `pulled <name> (replaced; the old one is <name>.bak)`, then
+`wallet: bitwarden, <n> file(s); check with: genkey list --email me@x.org --file`.
+`--password-fd N` reads the password from a file descriptor. It refuses to write inside a git work tree.
 
-## 3. Refresh after every addition
-
-```bash
-pixi run genkey where --since 2026-12-15
-```
-
-You should see: `copy to your wallet: changed since 2026-12-15` and the files to replace.
-Replace them in the entry and update the date.
-
-## 4. Restore on a new machine
+## 3. Check the restored copy opens
 
 ```bash
-mkdir -p ~/.cgs/.ukey && chmod 700 ~/.cgs/.ukey
-cp /path/from/wallet/*.ukey ~/.cgs/.ukey/
-chmod 600 ~/.cgs/.ukey/*.ukey
-```
-
-You should see: the files in `~/.cgs/.ukey/`; `pixi run genkey where` lists them.
-
-## 5. Check the restored copy opens
-
-```bash
-pixi run genkey list --email me@x.org --file=/path/from/wallet/UID.ukey
 pixi run genkey list --email me@x.org --file
 ```
 
-You should see: `file: <path>` and `opens: level N, K key(s)` (N = the file level, its size in
-[concepts](../docs/concepts.md); K = your keys), then the keys.
-With a PATH, it checks that copy. With no PATH, `--file` opens YOUR OWN `~/.cgs/.ukey/<uid>.ukey`.
+You should see: `file: <path>` and `opens: level N, K key(s)`, then your keys
+(N is the file level, see [concepts](../docs/concepts.md)).
 
-genkey stays outside the wallet. Later: a wallet connector may do steps 2 to 4 for you.
+## By hand, any wallet
+
+`pixi run genkey where` lists the sealed files (`copy to your wallet:`); attach each to a wallet
+entry, never a `.bak`, with the e-mail they open with in the note. After an addition,
+`pixi run genkey where --since 2026-12-15` lists what changed: replace those.
+
+Two e-mails mean two `.ukey` files: note which opens with which. Never put the master password beside
+them. To restore, copy the files into `~/.cgs/.ukey/` (mode 700 for the folder, 600 for each file),
+then do step 3 (`--file=PATH` checks a copy elsewhere).
 
 ## If it fails
 
 | Message | Do |
 |---|---|
-| `does not open with this e-mail and master password` | wrong e-mail or password, or a damaged copy: take the previous one |
-| `warning: ... has mode 0644, expected 0600` | `chmod 600` that file |
-| `none yet: no sealed file here` | the files are not in `~/.cgs/.ukey/`: copy them again |
+| `bw ... was not found` or `Bitwarden is locked` | install `bw`, or `bw unlock` and export the `BW_SESSION` line, then run again |
+| `no sealed file to copy` | none made yet: `genkey create --email me@x.org --universal` first (card 02) |
+| `does not open with this e-mail and master password: nothing replaced` | wrong e-mail or password, or a damaged copy; `the wallet holds no <name>` means push from the old machine first |
 
 ## Next
 

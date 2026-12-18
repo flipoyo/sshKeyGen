@@ -15,6 +15,8 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                --public: the public lines to paste; --file [PATH]: open a
                                                                copy (with no PATH, your own ~/.cgs/.ukey/<uid>.ukey)
     genkey where [--since YYYY-MM-DD]                          the sealed files, and which to copy to your wallet (no password)
+    genkey wallet push [--wallet NAME]                         copy the sealed files to your password manager (asks no password)
+    genkey wallet pull [--wallet NAME] --email me@x.org        bring them back, checked first; an old file stays as .bak
     genkey use NAME [--host ALIAS] [--no-test]                 make a Host of ~/.ssh/config use the key NAME, then test it
     genkey create --email me@x.org --server htb1 --hosts-file secrets/hosts.toml --host laptop
                                                                the Host block takes address, port and login from the inventory
@@ -57,9 +59,11 @@ from __future__ import annotations
 import argparse
 import datetime
 import getpass
+import importlib
 import os
 import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 
@@ -84,7 +88,11 @@ from sshKeyGen.keygen import (
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", *CRYPT_COMMANDS}
+            "local-memory-clean-up", "wallet", *CRYPT_COMMANDS}
+WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
+_BW_ABSENT = "bw (the Bitwarden command-line tool) was not found: install it, then run: bw login"
+_BW_LOCKED = ("Bitwarden is locked: run bw unlock, then export the BW_SESSION line it prints, "
+              "then run genkey wallet {action} again")
 TOP_LEVEL = {"-h", "--help", "--version"}
 MASTER_PROMPT = "Master password (16+ characters): "
 KEY_PROMPT = "Key passphrase (8+ characters): "
@@ -162,6 +170,18 @@ def _since(text: str) -> datetime.date:
         raise argparse.ArgumentTypeError(f"not a date YYYY-MM-DD: {text!r}") from None
 
 
+def _wallet_module():
+    """The wallet adapter module, imported only when a wallet command runs (keygen.py never imports it)."""
+    return importlib.import_module("sshKeyGen.wallet")
+
+
+def _wallet_names() -> tuple[str, ...]:
+    try:
+        return tuple(_wallet_module().WALLETS)
+    except ImportError:
+        return ("bitwarden",)
+
+
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="genkey", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"genkey {__version__}")
@@ -235,6 +255,16 @@ def _parser() -> argparse.ArgumentParser:
     wh = sub.add_parser("where", help="list the sealed files and say which to copy to your wallet (asks no password)")
     wh.add_argument("--since", type=_since, default=None, metavar="YYYY-MM-DD",
                     help="copy only the files changed on or after this date (default: all)")
+    wl = sub.add_parser("wallet", help="copy the sealed files to, or back from, your password manager")
+    wsub = wl.add_subparsers(dest="wallet_action", required=True, metavar="{push,pull}")
+    wallets = _wallet_names()
+    wpush = wsub.add_parser("push", help="copy every sealed file to your wallet (asks no password)")
+    wpull = wsub.add_parser("pull", help="bring your sealed files back from your wallet; an old file stays as .bak")
+    for wp in (wpush, wpull):
+        wp.add_argument("--wallet", choices=wallets, default=wallets[0],
+                        help=f"which password manager (default: {wallets[0]})")
+    wpull.add_argument("--email", dest="email_opt", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
+    wpull.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
     us = sub.add_parser("use", help="make a Host of ~/.ssh/config use the key NAME: changes only its IdentityFile line")
     us.add_argument("name", nargs="?", metavar="NAME", help=argparse.SUPPRESS)
     us.add_argument("--name", dest="name_opt", metavar="NAME", help="the key, e.g. id_ed25519_github_laptop (required)")
@@ -299,8 +329,9 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     fd = getattr(args, "password_fd", None)
     if fd is not None and not 0 <= fd <= MAX_FD:
         parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
-    if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
-        return args  # a real clean reads its own --email and master password (_check_requester)
+    if args.command in {"crypt-lock", "where", "local-memory-clean-up"} or (
+            args.command == "wallet" and args.wallet_action == "push"):
+        return args  # no e-mail, no password (a real clean reads its own, _check_requester)
     if args.command == "use":
         _merge(parser, args, "email", required=False)
         _merge(parser, args, "name", required=True)
@@ -573,6 +604,42 @@ def _where(args: argparse.Namespace) -> int:
     return 0
 
 
+def _wallet(args: argparse.Namespace) -> int:
+    """wallet push and wallet pull: the tool is checked before any file is read or any password asked."""
+    wallet = _wallet_module()
+    action = args.wallet_action
+    adapter = wallet.get_adapter(args.wallet)
+    tool = WALLET_TOOLS.get(args.wallet, args.wallet)
+    if shutil.which(tool) is None:
+        raise KeyGenError(_BW_ABSENT)
+    if not adapter.available():
+        raise KeyGenError(_BW_LOCKED.format(action=action))
+    if action == "push":
+        # push asks no password: only the class method store_files is used, so the class stands for kg
+        names = wallet.push_sealed(KeyGen, adapter)
+        for name in names:
+            print(f"pushed {name}")
+        print(f'wallet: {adapter.name}, entry "{wallet.ENTRY_NAME}", {len(names)} file(s)')
+        return 0
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+
+    def stamp() -> tuple[bool, int]:
+        path = kg.universal_path()
+        return (path.exists(), path.stat().st_mtime_ns if path.exists() else 0)
+
+    before = stamp()
+    try:
+        done = wallet.pull_sealed(kg, adapter)
+    except wallet.WalletError as error:
+        if stamp() != before:
+            raise wallet.WalletError(f"{error}; the UniversalKey was already written and is kept") from error
+        raise
+    for name, replaced in done:
+        print(f"pulled {name} (replaced; the old one is {name}.bak)" if replaced else f"pulled {name} (new)")
+    print(f"wallet: {adapter.name}, {len(done)} file(s); check with: genkey list --email {shlex.quote(args.email)} --file")
+    return 0
+
+
 def _print_use(report: UseReport, name: str, ssh_dir: Path) -> int:
     """Print what ``KeyGen.use_key`` did; the exit status says whether the forge knows the key."""
     if not report.changed:
@@ -819,6 +886,8 @@ def _run(args: argparse.Namespace) -> int:
         return _crypt_lock(args)
     if args.command == "where":
         return _where(args)
+    if args.command == "wallet":
+        return _wallet(args)
     if args.command == "use":
         return _use(args)
     if args.command in CRYPT_COMMANDS:
