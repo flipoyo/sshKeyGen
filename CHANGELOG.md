@@ -18,13 +18,16 @@ Corrections made after the first real use of 2.0.0. The wallet layout of 2.0.0 (
   just made.
 - `bck-up load` and `wallet pull` take the newest backup titled with your e-mail (or `--pseudo`);
   `--at 20261222` or `--at 20261222T1645` picks a moment; `--item TITLE` (it replaces `--attachment`)
-  names one backup exactly, also an older item; `using <title>` says which was taken. Lists in a refusal
+  names one backup exactly, also an older item; `using the archive made at <TS>` says which was taken. Lists in a refusal
   show at most 10 titles.
-- `bck-up create` says what it is doing: one line per `--email` (`main identity <email>: opens
-  <uid>.ukey`, `also identity ...`). When a file of the store is sealed under an e-mail you did not
-  give, one refusal names every such file with its change date, says why genkey cannot tell whose it
-  is, and shows the next command (`--email MAIN --email OTHER`). `--out` is checked before and after
-  the password.
+- `bck-up create` says what it is doing without revealing who you are: `main identity: opens its
+  UniversalKey` and `identity 2: ...` for each other `--email`, by rank, never an e-mail or a uid.
+  When a file of the store is sealed under an e-mail you did not give, one refusal names every such
+  file with its change date, says why genkey cannot tell whose it is, and shows the next command
+  (`--email <first e-mail> --email <second e-mail>`). `--out` is checked before and after the password.
+- Privacy: no line genkey prints shows an e-mail beside a uid (rule S15). The wallet line is `wallet:
+  bitwarden, one item added (made <TS>)`; `load` and `wallet pull` print `using the archive made at <TS>`
+  and `made <date>`, not the item title or the pseudo. The `archive:` and `packed` lines show uids only.
 - `BitwardenAdapter.push` takes a title and an attachment name; `archive_name` takes the uid; new
   `item_title`, `parse_item_title`, `compact_ts`, `select_archives`. AdditionalSpecs 2.4 holds the text.
 

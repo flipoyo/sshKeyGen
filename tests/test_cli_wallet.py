@@ -17,7 +17,6 @@ from .test_cli_secrets import (
     EMAIL,
     EMAIL2,
     LOCKED,
-    NAME,
     NO_OPEN,
     OTHER,
     PASSWORD,
@@ -33,7 +32,7 @@ archive = base.archive
 
 
 def test_push_is_bck_up_create_to_wallet(adapter, capsys):
-    kg = make_store(crypt=True)
+    make_store(crypt=True)
     code, out_push, err = run(capsys, ["wallet", "push", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")
     pushed = dict(adapter.items)
@@ -42,7 +41,7 @@ def test_push_is_bck_up_create_to_wallet(adapter, capsys):
     assert code == 0
     assert adapter.items.keys() == pushed.keys()
     assert out_push.splitlines()[:2] == out_create.splitlines()[:2]  # the same packed lines
-    assert out_push.splitlines()[-1] == f"wallet: bitwarden, item {NAME}, attachment {base.file_of(kg)}"
+    assert out_push.splitlines()[-1] == "wallet: bitwarden, one item added (made 20261222T164500Z)"
 
 
 def test_push_asks_the_master_password_and_a_wrong_one_makes_nothing(adapter, capsys):
@@ -77,9 +76,9 @@ def test_pull_is_bck_up_load_from_wallet(adapter, capsys, tmp_path):
     clear_store(tmp_path)
     code, out, err = run(capsys, ["wallet", "pull", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")
-    assert out.splitlines()[0] == f"using {NAME}"
+    assert out.splitlines()[0] == "using the archive made at 20261222T164500Z"
     assert out.splitlines()[1:3] == [f"unpacked {n} (written)" for n in sorted(original)]
-    assert out.splitlines()[3] == f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}"
+    assert out.splitlines()[3] == "made 2026-12-22T16:45:00Z"
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
 
 

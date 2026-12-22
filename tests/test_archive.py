@@ -219,7 +219,7 @@ def test_d4_other_identity_needs_its_email(filled, other, store):
     text = str(caught.value)
     assert text.startswith("nothing made: 2 sealed file(s) of the store are sealed under an identity that none of the --email you gave opens:")
     assert f"  {name}  (changed " in text
-    assert "genkey list --file --email OTHER" in text and "nothing was sent to the wallet" in text
+    assert "genkey list --file --email <that e-mail>" in text and "nothing was sent to the wallet" in text
     sealed, names = pack_store(filled, store, pseudo="me", others=[other])
     assert len(names) == 4
     assert {n for n in names if n.startswith(other.uid)} == {f"{other.uid}.ukey", f"{other.uid}.crypt.ukey"}

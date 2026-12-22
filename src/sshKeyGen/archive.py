@@ -208,8 +208,8 @@ def pack_store(kg: KeyGen, directory: Path | None = None, *, pseudo: str,
             "A sealed file cannot name its own e-mail, and no e-mail is stored beside the files, so genkey "
             "cannot tell you which one it is. It is the e-mail used when that file was made (a second person, "
             "or a work or personal address).\n"
-            "Next: give it as another --email, for example: genkey bck-up create --email MAIN --email OTHER "
-            "--to-wallet. To test one e-mail alone, run: genkey list --file --email OTHER (it opens only the "
+            "Next: give it as another --email, for example: genkey bck-up create --email <first e-mail> --email <second e-mail> "
+            "--to-wallet. To test one e-mail alone, run: genkey list --file --email <that e-mail> (it opens only the "
             "file of that e-mail and master password). Nothing was written, and nothing was sent to the wallet.")
     names = sorted(members)
     if len(names) + 1 > _MEMBERS_MAX:

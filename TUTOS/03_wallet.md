@@ -33,7 +33,7 @@ pixi run genkey bck-up create --email me@x.org --to-wallet
 ```
 
 You should see: `packed <name>` for each file, `archive: <TS>-<uid>.bck.ukey, <n> file(s), sha256 ...`, then
-`wallet: bitwarden, item <TS>-<label>.bck.ukey, attachment <TS>-<uid>.bck.ukey`.
+`wallet: bitwarden, one item added (made <TS>)`.
 
 Each backup is a new item: a secure note titled `<TS>-<label>.bck.ukey` with one attachment `<TS>-<uid>.bck.ukey`.
 `TS` is the UTC time (like `20261222T164500Z`), `label` is your full e-mail, or `--pseudo NAME`: only the title
@@ -42,7 +42,7 @@ holds it.
 You can find and download the file by hand in Bitwarden. Nothing is replaced: old items stay until you delete them.
 
 It asks your master password once; a typo stops it before anything leaves.
-Two identities: give `--email MAIN --email OTHER`, one master password each, in that order. A sealed file
+Two identities: give `--email <first e-mail> --email <second e-mail>`, one master password each, in that order. A sealed file
 cannot name its own e-mail, so genkey cannot tell which one it is: test one with `genkey list --file --email X`.
 
 `genkey wallet push` is the short form. `--out FILE` writes the archive to a file instead.
@@ -56,8 +56,8 @@ before it writes a file; a file it replaces needs `--force` and stays as `<name>
 pixi run genkey bck-up load --email me@x.org --from-wallet
 ```
 
-It takes the newest item of that label and prints `using <title>`. Then: `unpacked <name> (written)` for each
-file, and `made <date>, pseudo <label>`. `genkey wallet pull` is the short form.
+It takes the newest item of that label and prints `using the archive made at <TS>`. Then: `unpacked <name> (written)` for each
+file, and `made <date>`. `genkey wallet pull` is the short form.
 
 Pick another with `--at 20261222` or `--at 20261222T1645` (a date), `--item TITLE` (one exact title),
 or `--pseudo LABEL` (another label).

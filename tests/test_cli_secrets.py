@@ -209,7 +209,7 @@ def test_create_out_prints_the_four_kinds_of_line_and_writes_0600(archive, capsy
     assert (code, err) == (0, "")
     names = sorted([kg.universal_path().name, kg.crypt_path().name])
     data = out_file.read_bytes()
-    assert out.splitlines() == [f"main identity {EMAIL}: opens {kg.universal_path().name}",
+    assert out.splitlines() == ["main identity: opens its UniversalKey",
                                 *(f"packed {n}" for n in names),
                                 f"archive: {file_of(kg)}, 2 file(s), sha256 {hashlib.sha256(data).hexdigest()}",
                                 f"written to {out_file}"]
@@ -289,7 +289,7 @@ def test_create_to_wallet_pushes_the_titled_item_with_the_uid_attachment(adapter
     code, out, err = run(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)
     assert (code, err) == (0, "")
     assert adapter.calls == ["available", f"push {NAME} {file_of(kg)}"]
-    assert out.splitlines()[-1] == f"wallet: bitwarden, item {NAME}, attachment {file_of(kg)}"
+    assert out.splitlines()[-1] == "wallet: bitwarden, one item added (made 20261222T164500Z)"
     assert EMAIL not in out.splitlines()[-2]  # the archive line names the uid, never the e-mail
     assert not any(line.startswith("written to") for line in out.splitlines())
     sha = hashlib.sha256(adapter.items[NAME]).hexdigest()
@@ -375,7 +375,7 @@ def test_load_path_round_trip_into_a_clean_home(archive, capsys, tmp_path):
     lines = out.splitlines()
     names = sorted(original)
     assert lines[:2] == [f"unpacked {n} (written)" for n in names]
-    assert lines[2] == f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}"
+    assert lines[2] == "made 2026-12-22T16:45:00Z"
     assert lines[3].startswith("store: ") and "UniversalKeys: 1" in out  # the output of genkey where
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
     assert kg.universal_path().stat().st_mode & 0o777 == 0o600
@@ -416,7 +416,7 @@ def test_load_from_wallet_the_only_archive_needs_no_argument(adapter, capsys, tm
     clear_store(tmp_path)
     adapter.calls.clear()
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
-    assert (code, err) == (0, "") and out.splitlines()[0] == f"using {NAME}" and out.splitlines()[1].startswith("unpacked ")
+    assert (code, err) == (0, "") and out.splitlines()[0] == "using the archive made at 20261222T164500Z" and out.splitlines()[1].startswith("unpacked ")
     assert adapter.calls == ["available", "names", f"pull {NAME}"]
 
 
@@ -434,18 +434,18 @@ def test_load_without_a_name_takes_the_newest_and_at_picks_an_older_one(adapter,
     other = f"20261230T000000Z-{EMAIL2}.bck.ukey"
     adapter.items.update({old: b"x", NAME: b"y", new: b"z", other: b"w", "other.txt": b"q"})
     code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
-    assert code == 1 and out == f"using {new}\n" and f"pull {new}" in adapter.calls
+    assert code == 1 and out == "using the archive made at 20261223T080000Z\n" and f"pull {new}" in adapter.calls
     code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--at", "20261201"], PASSWORD)
-    assert out == f"using {old}\n" and f"pull {old}" in adapter.calls
+    assert out == "using the archive made at 20261201T090000Z\n" and f"pull {old}" in adapter.calls
     code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL2, "--from-wallet", "--pseudo", EMAIL], PASSWORD)
-    assert out == f"using {new}\n"
+    assert out == "using the archive made at 20261223T080000Z\n"
 
 
 def test_load_by_item_reads_an_older_title(adapter, capsys):
     make_store()
     adapter.items["genkey sealed file"] = b"x"
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--item", "genkey sealed file"], PASSWORD)
-    assert code == 1 and out == "using genkey sealed file\n" and "pull genkey sealed file" in adapter.calls
+    assert code == 1 and out == "using the item you named\n" and "pull genkey sealed file" in adapter.calls
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)  # an older title is not listed
     assert (code, out) == (1, "") and err.strip() == "genkey: the wallet holds no archive"
 
@@ -570,11 +570,11 @@ def test_real_archive_and_wallet_round_trip_through_cli_main(capsys, tmp_path, m
     assert run(capsys, ["bck-up", "create", "--email", EMAIL, "--out", str(out_file)], PASSWORD)[0] == 0
     clear_store(tmp_path)
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, str(out_file)], PASSWORD)
-    assert (code, err) == (0, "") and f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}" in out
+    assert (code, err) == (0, "") and "made 2026-12-22T16:45:00Z" in out
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
     # the wallet, with the short forms
     code, out, err = run(capsys, ["wallet", "push", "--email", EMAIL], PASSWORD)
-    assert (code, err) == (0, "") and f"item {NAME}" in out
+    assert (code, err) == (0, "") and "one item added" in out
     clear_store(tmp_path)
     code, out, err = run(capsys, ["wallet", "pull", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")
@@ -584,3 +584,31 @@ def test_real_archive_and_wallet_round_trip_through_cli_main(capsys, tmp_path, m
     clear_store(tmp_path)
     code, out, err = run(capsys, ["wallet", "pull", "--email", EMAIL2], OTHER)
     assert (code, out) == (1, "") and list(store_dir(tmp_path).iterdir()) == []
+
+
+def test_no_printed_line_pairs_an_e_mail_with_a_uid(capsys, tmp_path, monkeypatch):
+    """Owner rule: the e-mail to uid pairing never reaches the screen, whatever the command or the refusal."""
+    kg1, kg2 = make_store(crypt=True), make_store(email=EMAIL2, password=OTHER)
+    emails, uids = (EMAIL, EMAIL2), (kg1.uid, kg2.uid)
+    bw = MemoryBw()
+    monkeypatch.setattr(wallet, "get_adapter", lambda name: wallet.BitwardenAdapter(runner=bw, which=lambda t: "/usr/bin/bw"))
+    monkeypatch.setattr(cli.shutil, "which", lambda tool: "/usr/bin/bw")
+    monkeypatch.setattr(cli, "_utc_now", lambda: datetime(2026, 12, 22, 16, 45, 0, tzinfo=UTC))
+    both = ["--email", EMAIL, "--email", EMAIL2]
+    out_file = tmp_path / "both.bck.ukey"
+    seen = [run(capsys, ["bck-up", "create", *both, "--to-wallet"], PASSWORD, OTHER),
+            run(capsys, ["bck-up", "create", *both, "--out", str(out_file)], PASSWORD, OTHER)]
+    clear_store(tmp_path)
+    seen.append(run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD))
+    clear_store(tmp_path)
+    seen.append(run(capsys, ["bck-up", "load", "--email", EMAIL, str(out_file)], PASSWORD))
+    assert [s[0] for s in seen] == [0, 0, 0, 0]
+    # a refusal: the second identity's files are not opened by the one e-mail given
+    seen.append(run(capsys, ["bck-up", "create", "--email", EMAIL, "--out", str(tmp_path / "one.bck.ukey")], PASSWORD))
+    assert seen[-1][0] == 1 and "sealed under an identity" in seen[-1][2]
+    for _code, out, err in seen:
+        text = out + err
+        for line in text.splitlines():
+            assert not (any(e in line for e in emails) and any(u in line for u in uids)), line
+        assert not any(e in text for e in emails), text  # the e-mail is only in the wallet title, never printed
+    assert EMAIL in bw.entry["name"]  # held by the wallet, as designed

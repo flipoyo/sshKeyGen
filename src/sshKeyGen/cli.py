@@ -811,9 +811,8 @@ def _bck_create(args: argparse.Namespace) -> int:
     label.bind(kgs[0].uid)
     target = None if args.to_wallet else _archive_target(args.out, label.name, label.suffix)
     adapter = _check_wallet_tool(args, args.to_wallet) if args.to_wallet else None
-    for position, (email, kg) in enumerate(zip(args.emails, kgs)):
-        role = "main" if position == 0 else "also"
-        print(f"{role} identity {safe_text(email)}: opens {kg.universal_path().name}")
+    for position in range(len(kgs)):  # the rank only: never an e-mail beside a uid on the screen (S6)
+        print("main identity: opens its UniversalKey" if position == 0 else f"identity {position + 1}: opens its UniversalKey")
     data, names = archive.pack_store(kgs[0], pseudo=label.pseudo, others=kgs[1:], now=lambda: moment)
     if target is not None:
         _write_archive(target, data)
@@ -825,7 +824,7 @@ def _bck_create(args: argparse.Namespace) -> int:
     if target is not None:
         print(f"written to {safe_text(str(target))}")
     else:
-        print(f"wallet: {adapter.name}, item {safe_text(label.title)}, attachment {label.name}")
+        print(f"wallet: {adapter.name}, one item added (made {label.title.split('-', 1)[0]})")
     return 0
 
 
@@ -868,7 +867,8 @@ def _fetch_archive(args: argparse.Namespace, archive) -> bytes:
                                          f"it holds those made at: {moments}")
             raise wallet.WalletError(f"the wallet holds no archive of {safe_text(label)}; it holds: {listing}")
         chosen = hits[0]
-    print(f"using {safe_text(chosen)}")
+    parsed = archive.parse_item_title(chosen)
+    print(f"using the archive made at {parsed[0]}" if parsed else "using the item you named")
     return adapter.pull(chosen)
 
 
@@ -882,7 +882,7 @@ def _bck_load(args: argparse.Namespace) -> int:
     for name, status in done:
         shown = f"replaced; the old one is {safe_text(name)}.bak" if status.startswith("kept") else status
         print(f"unpacked {safe_text(name)} ({shown})")
-    print(f"made {info.made}, pseudo {safe_text(info.pseudo)}")
+    print(f"made {info.made}")
     return _where(argparse.Namespace(since=None))
 
 
