@@ -215,3 +215,55 @@ def test_one_adopt_saves_the_index_once_so_its_bak_is_the_previous_file(wallet, 
     second = index.read_bytes()
     assert second != first
     assert index.with_name(index.name + ".bak").read_bytes() == first  # the PREVIOUS file, not the one just written
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="ssh is not installed")
+def test_g2_three_labels_one_server_are_recorded_and_deployed_like_any_key(wallet, capsys, tmp_path, monkeypatch,
+                                                                           home_with_snap):
+    """G2: three labels for one server give three keys and three aliases, each ``ssh -G`` names its own key only; the
+    keys are recorded, travel in the wallet and are deployed on another host; without ``--level`` all is 2.2.0's."""
+    clock(monkeypatch, T1)
+    labels = ("a1", "b2", "c3")
+    for label in labels:
+        code, out, err = genkey(capsys, ["create", "--email", EMAIL, "--universal", "--server", "htb1", "--user", "me",
+                                         "--address", ADDRESS, "--host", "laptop", "--level", label.upper(), "--no-agent"],
+                                PASSWORD, PASSPHRASE)
+        assert code == 0, err
+        assert (f"This key is for label {label} of htb1: give it to the account meant for that label." in err
+                and f"Then test:  ssh htb1-{label}\n" in err)
+        assert ADDRESS not in out + err
+    # a key made with no label, on the same server and host: 2.2.0's name, block and message
+    code, out, err = genkey(capsys, ["create", "--email", EMAIL, "--universal", "--server", "htb1", "--user", "me",
+                                     "--address", ADDRESS, "--host", "plain", "--no-agent"], PASSWORD, PASSPHRASE)
+    assert code == 0, err
+    assert "This key is for label" not in err and "Then test:  ssh me@htb1\n" in err
+    names = {label: f"id_ed25519_htb1_laptop_{label}" for label in labels}
+    ssh_a = Path(os.environ["HOME"]) / ".ssh"
+    assert sorted(sshconfig.read_part(ssh_a / "config")) == ["htb1", *(f"htb1-{label}" for label in labels)]
+    assert (ssh_a / "id_ed25519_htb1_plain").exists()
+    assert genkey(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)[0] == 0
+
+    # another host, a second temporary HOME with an empty store
+    _home, ssh = other_machine(tmp_path, monkeypatch)
+    assert sealed() == {}
+    code, out, err = genkey(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--deploy", "--host", "laptop"],
+                            PASSWORD)
+    assert code == 0, err
+    lines = out.splitlines()
+    assert "deploy for host laptop: 3 key(s)" in lines
+    for label in labels:
+        assert f"written {names[label]}" in lines and f"test: ssh htb1-{label}" in lines
+    assert sorted(p.name for p in ssh.iterdir() if p.name.startswith("id_") and not p.name.endswith(".pub")) == sorted(names.values())
+    assert sorted(sshconfig.read_part(ssh / "config")) == [f"htb1-{label}" for label in labels]
+    records = cli._index_module().UkeyIndex.open(KeyGen(EMAIL, PASSWORD)).hosts()
+    assert {records[names[label]].level for label in labels} == set(labels)
+    assert {records[names[label]].alias for label in labels} == {f"htb1-{label}" for label in labels}
+    for label in labels:
+        shown = subprocess.run(["ssh", "-F", str(ssh / "config"), "-G", f"htb1-{label}"], capture_output=True, text=True,
+                               check=False, env={"PATH": os.environ["PATH"]})
+        assert shown.returncode == 0, shown.stderr
+        fields = [line.split(" ", 1) for line in shown.stdout.splitlines() if " " in line]
+        assert [v for k, v in fields if k == "identityfile"] == [str(ssh / names[label])]  # its own key only
+        assert dict(fields)["identitiesonly"] == "yes" and dict(fields)["user"] == "me"
+    assert_s15(out, err)
+    assert ADDRESS not in out + err

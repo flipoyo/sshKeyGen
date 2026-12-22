@@ -108,6 +108,10 @@ Welcome to GitLab, @<user>!
 entry genkey left unchanged, or for a server it does not know. To point a `Host` block at another
 key, run `pixi run genkey use NAME` instead of editing the file (servers: [card 04](../TUTOS/04_servers.md)).
 
+With `--level LABEL` (with `--server`), genkey writes the alias `Host <server>-<label>`, for
+example `htb1-a1`, with its own key `id_ed25519_<server>_<host>_<label>`. The label is any short
+word of letters and digits; genkey knows no list of them.
+
 Create:
 
 ```bash

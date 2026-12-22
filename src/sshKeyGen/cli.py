@@ -34,6 +34,8 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                the Host block takes address, port and login from the inventory
     genkey create --email me@x.org --server htb1 --address 192.0.2.10 [--port 22] --host laptop
                                                                the same, without the file (not with --hosts-file)
+    genkey create --email me@x.org --server htb1 --host laptop --level a1
+                                                               its own key and alias: Host htb1-a1, key id_ed25519_htb1_laptop_a1
 
     genkey crypt-init [REPO] --email me@x.org [--name OWNER/NAME]    git-crypt init, then keep the key under your master password
     genkey crypt-add [REPO] --email me@x.org [--name OWNER/NAME]     keep the key of a repository you unlocked by hand
@@ -278,6 +280,9 @@ def _parser() -> argparse.ArgumentParser:
     c.add_argument("--deploy-key", default="", metavar="OWNER/REPO",
                    help="with --git-provider: a read-only key for this one repository (for a server), "
                         "with its own Host alias, e.g. OWNER/adminSys -> github-adminsys")
+    c.add_argument("--level", default="", metavar="NAME",
+                   help="with --server: an opaque label (1 to 16 lower case letters and digits) that gives this key its own "
+                        "alias 'Host SERVER-NAME' and its own name; genkey knows no list of labels")
     field(c, "host", "a name for this machine, e.g. laptop", "--hostname")
     field(c, "profile", "an extra name part, e.g. pro")
     c.add_argument("--universal", action="store_true",
@@ -634,11 +639,25 @@ def _check_crypt_name(name: str) -> str:
     return name
 
 
+def _check_level(args: argparse.Namespace) -> dict[str, str]:
+    """``{"level": label}`` for the KeyGen calls, or ``{}`` without ``--level`` (then every call is 1.0.0's).
+
+    Raises ``KeyGenError`` (exit 1) before anything is asked or written; the shape of the label and the host or
+    profile equal to it are refused by ``key_name``, in the call that makes the name.
+    """
+    if not args.level:
+        return {}
+    if not args.server or args.git_provider:
+        raise KeyGenError("--level goes with --server only")
+    return {"level": args.level}
+
+
 def _create(args: argparse.Namespace) -> int:
     """Level 1 by default: a key for this machine. Level 2, --universal: also sealed in the UniversalKey."""
     fd = args.password_fd
     universal = args.universal or args.derived_passphrase or args.no_export
-    key = KeyGen.ssh_key(args.git_provider, args.host, args.profile, args.server)
+    level = _check_level(args)  # every refusal of the label comes before any prompt, file or UniversalKey
+    key = KeyGen.ssh_key(args.git_provider, args.host, args.profile, args.server, **level)
     ssh_dir = Path(args.ssh_dir).expanduser() if args.ssh_dir else Path.home() / ".ssh"
     if not args.no_export and any((ssh_dir / name).exists() for name in (key.repo, key.repo + ".pub")):
         raise KeyGenError(f"an ssh key already exists: {ssh_dir / key.repo}")  # checked before the UniversalKey changes
@@ -658,7 +677,7 @@ def _create(args: argparse.Namespace) -> int:
         print("agent   : loaded")
     if path and (args.git_provider or args.server) and not args.no_config:
         block = _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key,
-                        address=args.address, port=args.port, fd=fd)
+                        address=args.address, port=args.port, fd=fd, **level)
         if kg is not None:
             _record_host(kg, key.repo, block, machine=args.host, ssh_dir=ssh_dir)
     elif path and not (args.git_provider or args.server):
@@ -674,7 +693,7 @@ def _create(args: argparse.Namespace) -> int:
         print("This key is for this machine only. For a key on every machine: pixi run genkey --universal ...")
     sys.stdout.flush()
     message = KeyGen.registration_message(args.git_provider, public_line, public_path or "KEY.pub",
-                                          args.server, args.user, args.deploy_key)
+                                          args.server, args.user, args.deploy_key, **level)
     print("\n" + message, file=sys.stderr)  # the next step, last
     return 0
 
@@ -712,7 +731,7 @@ def _offer_switch(alias: str, name: str, ssh_dir: Path, fd: int | None) -> None:
 
 
 def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "",
-            *, address: str = "", port: int | None = None, fd: int | None = None) -> str | None:
+            *, address: str = "", port: int | None = None, fd: int | None = None, level: str = "") -> str | None:
     """Put the key's ``Host`` block in genkey's marked part of the config (D5); the block written, or None.
 
     A ``Host`` of the same alias outside the marks, or already in the part, is never changed (§2.1, S16): it is said,
@@ -720,10 +739,11 @@ def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user
     """
     sshconfig = _sshconfig_module()
     extra = {"address": address, "port": port} if address else {}  # without them, the call is 1.0.0's
+    labelled = {"level": level} if level else {}
     config = ssh_dir / "config"
     try:
-        block = KeyGen.ssh_config(platform, key_path, server, user, repo, **extra)  # checks every field before any write
-        host = KeyGen.config_host(platform, server, repo)
+        block = KeyGen.ssh_config(platform, key_path, server, user, repo, **extra, **labelled)  # checks every field before any write
+        host = KeyGen.config_host(platform, server, repo, **labelled)
         written = False
         if not sshconfig.outside_part(config, host) and host not in sshconfig.read_part(config):
             part = {**sshconfig.read_part(config), host: block}

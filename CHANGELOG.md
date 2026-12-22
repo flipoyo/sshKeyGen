@@ -3,6 +3,24 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.3.0
+
+Nothing breaks: without `--level`, every name, block and message is 2.2.0's, byte for byte.
+
+- New `genkey create ... --server htb1 --host laptop --level NAME`: a key of its own for one server and one
+  label, named `id_ed25519_htb1_laptop_<label>`, with its own alias `Host htb1-<label>` (and `IdentitiesOnly yes`)
+  in genkey's marked part of `~/.ssh/config`. Three labels on one server give three keys and three aliases, and
+  `ssh -G htb1-<label>` names only that label's key. The label is any short word of lower case letters and
+  digits (1 to 16, upper case is folded to lower case): genkey knows no list of labels and gives none a meaning.
+  The key is recorded in the index with its label, travels in the archive and the wallet, and `genkey deploy`
+  rebuilds it on another machine.
+- A label is refused before anything is asked or written when it goes without `--server` or with
+  `--git-provider` or `--deploy-key`, when its shape is wrong, or when the host or the profile is the same word.
+- The registration message of a labelled key sends `ssh-copy-id` to the alias and tests with
+  `ssh htb1-<label>`, and says the key is for that label.
+- Card 04 gains a step, "Make a key per label", and says a label isolates access only if each label logs in as its
+  own account or the server restricts each key. `check_label` and `level_host` are exported from the package.
+
 ## 2.2.0
 
 Nothing breaks: no command, option or exported name is removed, no file an older release wrote becomes

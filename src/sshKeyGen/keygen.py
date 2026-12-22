@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "2.2.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "2.3.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -236,12 +236,46 @@ def check_user(user: str) -> str:
     return _part(user, "user")
 
 
-def key_name(platform: str = "", hostname: str = "", profile: str = "", server: str = "") -> str:
-    """id_ed25519[_platform|_server][_hostname][_profile], as genkey.sh named it.
+_LABEL = re.compile(r"[a-z0-9]{1,16}")
+
+
+def check_label(label: str) -> str:
+    """The opaque label of a ``--level``: 1 to 16 lower case letters and digits, case-folded.
+
+    genkey checks the shape only; it knows no list of labels and gives none a meaning.
+    """
+    folded = label.lower()
+    if not _LABEL.fullmatch(folded):
+        raise KeyGenError("the level must be 1 to 16 lower case letters and digits")
+    return folded
+
+
+def level_host(server: str, level: str) -> str:
+    """The ssh alias of a server key made for a label: ``<server>-<label>``."""
+    return f"{server}-{check_label(level)}"
+
+
+def _check_level_use(level: str, platform: str, server: str, repo: str = "") -> None:
+    if level and (platform or repo or not server):
+        raise KeyGenError("--level goes with --server only")
+
+
+def key_name(platform: str = "", hostname: str = "", profile: str = "", server: str = "",
+             level: str = "") -> str:
+    """id_ed25519[_platform|_server][_hostname][_label][_profile], as genkey.sh named it.
 
     ``platform`` is a git provider (github, gitlab, codeberg); ``server`` any other ssh host.
-    At most one of the two is given.
+    At most one of the two is given. ``level`` is an opaque label that goes with a server only.
     """
+    if level:
+        _check_level_use(level, platform, server)
+        label = check_label(level)
+        for word in (hostname, profile):
+            if word.lower() == label:
+                raise KeyGenError(f"the host or profile {word} is the same word as the level: choose another")
+        target = check_server(server)
+        parts = [target, _part(hostname, "hostname"), label, _part(profile, "profile")]
+        return "_".join(["id_ed25519", *[p for p in parts if p]])
     platform = platform.lower()
     if platform and server:
         raise KeyGenError("give a git provider or a server, not both")
@@ -539,8 +573,9 @@ class KeyGen:
     # --- keys -------------------------------------------------------------------
 
     @staticmethod
-    def ssh_key(platform: str = "", hostname: str = "", profile: str = "", server: str = "") -> SshKey:
-        return SshKey.generate(key_name(platform, hostname, profile, server), profile)
+    def ssh_key(platform: str = "", hostname: str = "", profile: str = "", server: str = "",
+                level: str = "") -> SshKey:
+        return SshKey.generate(key_name(platform, hostname, profile, server, level), profile)
 
     @staticmethod
     def register_url(platform: str) -> str | None:
@@ -556,13 +591,16 @@ class KeyGen:
 
     @staticmethod
     def ssh_config(platform: str, key_path: str | Path, server: str = "", user: str = "", repo: str = "",
-                   *, address: str = "", port: int | None = None) -> str:
+                   *, address: str = "", port: int | None = None, level: str = "") -> str:
         """The ``Host`` block for a git provider or a ``server``; with neither, an example to adapt.
 
         The key path is quoted, so a space cannot break ssh. A server's block has a ``User``
         line only when ``user`` is given: ssh uses your local login otherwise. With ``address``
         (a server only), ``HostName`` is the address, and ``Port`` is written only when ``port`` is given.
         """
+        _check_level_use(level, platform, server, repo)
+        if level:
+            check_label(level)
         if '"' in str(key_path):
             raise KeyGenError(f"a key path with a double quote cannot go in an ssh config: {key_path}")
         if platform and server:
@@ -584,6 +622,8 @@ class KeyGen:
             host, hostname, user_line, head = PLATFORMS[platform.lower()][0], PLATFORMS[platform.lower()][0], "git", ""
         elif server:
             host, hostname, user_line, head = check_server(server), address or server, user, ""
+            if level:
+                host = level_host(host, level)
         else:
             host, hostname, user_line, head = "myserver", "example.org", "myuser", "# Generic SSH configuration example\n"
         port_block = f"    Port {port}\n" if port is not None and server else ""
@@ -592,8 +632,11 @@ class KeyGen:
                 f"    IdentityFile \"{key_path}\"\n    IdentitiesOnly yes\n")
 
     @staticmethod
-    def config_host(platform: str, server: str = "", repo: str = "") -> str:
-        """The ``Host`` name genkey writes: the deploy alias, the provider's host, or the server."""
+    def config_host(platform: str, server: str = "", repo: str = "", level: str = "") -> str:
+        """The ``Host`` name genkey writes: the deploy alias, the provider's host, the server, or ``<server>-<label>``."""
+        _check_level_use(level, platform, server, repo)
+        if level:
+            return level_host(server, level)
         if platform and repo:
             return deploy_host(platform, repo)
         return PLATFORMS[platform.lower()][0] if platform else server
@@ -616,7 +659,8 @@ class KeyGen:
     @classmethod
     def add_ssh_config(cls, platform: str, key_path: str | Path,
                        config_path: str | Path | None = None, *, server: str = "", user: str = "",
-                       repo: str = "", address: str = "", port: int | None = None) -> tuple[Path, bool]:
+                       repo: str = "", address: str = "", port: int | None = None,
+                       level: str = "") -> tuple[Path, bool]:
         """Add the git provider's or the server's ``Host`` block to ``~/.ssh/config`` (mode 600).
 
         An existing ``Host`` entry for the same server is never changed: ssh obeys the first
@@ -627,8 +671,8 @@ class KeyGen:
         if not platform and not server:
             raise KeyGenError("an ssh config block needs a git provider or a server")
         block = cls.ssh_config(platform, key_path, server, user, repo,
-                               address=address, port=port)  # checks every field before any write
-        host = cls.config_host(platform, server, repo)
+                               address=address, port=port, level=level)  # checks every field before any write
+        host = cls.config_host(platform, server, repo, level)
         path = Path(config_path).expanduser() if config_path else Path.home() / ".ssh" / "config"
         existing = path.read_text(encoding="utf-8") if path.exists() else ""
         if cls.ssh_config_has_host(existing, host):
@@ -647,8 +691,15 @@ class KeyGen:
 
     @staticmethod
     def registration_message(platform: str, public_line: str, public_path: str | Path = "KEY.pub",
-                             server: str = "", user: str = "", repo: str = "") -> str:
+                             server: str = "", user: str = "", repo: str = "", level: str = "") -> str:
         """What to do with the public key: where to paste it, then how to test."""
+        _check_level_use(level, platform, server, repo)
+        if level:
+            alias = level_host(server, level)
+            return (f"Your public key:\n\n{public_line}\n\n"
+                    f"Add it to ~/.ssh/authorized_keys on {server}, e.g. with  ssh-copy-id -o PubkeyAuthentication=no -i {public_path} {alias}\n"
+                    f"This key is for label {check_label(level)} of {server}: give it to the account meant for that label.\n\n"
+                    f"Then test:  ssh {alias}\n")
         if platform and repo:
             alias = deploy_host(platform, repo)
             url = DEPLOY_URLS[platform.lower()].format(repo=repo)

@@ -51,10 +51,12 @@ from sshKeyGen.keygen import (
     UseReport,
     __version__,
     check_key_passphrase,
+    check_label,
     check_not_master_password,
     check_password,
     derive,
     key_name,
+    level_host,
 )
 from sshKeyGen.sshconfig import MARK_BEGIN, MARK_END, outside_part, read_part, write_part
 
@@ -133,6 +135,7 @@ __all__ = [
     "archive_name",
     "block_text",
     "check_key_passphrase",
+    "check_label",
     "check_not_master_password",
     "check_password",
     "check_pseudo",
@@ -144,6 +147,7 @@ __all__ = [
     "is_tmpfs",
     "item_title",
     "key_name",
+    "level_host",
     "list_identities",
     "outside_part",
     "pack_store",

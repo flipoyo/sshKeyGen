@@ -1,4 +1,4 @@
-# genkey v2.2.0
+# genkey v2.3.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -55,6 +55,7 @@ Five lines you may be looking for:
 - **Where is my UniversalKey?** `pixi run genkey where` names the sealed files and what to copy to your wallet.
 - **Leaving a machine that is not yours?** `pixi run genkey local-memory-clean-up --dry-run` shows what it would clean; [what it cannot do](docs/clean-up.md).
 - **Keep a copy in Bitwarden.** `pixi run genkey bck-up create --email me@x.org --to-wallet` (one dated item per backup) and `bck-up load --email me@x.org --from-wallet`: see [TUTOS/03_wallet.md](TUTOS/03_wallet.md).
+- **One key per label on a server.** `pixi run genkey create --email you@example.org --server myserver --host laptop --level a1` makes the alias `myserver-a1` ([card 04](TUTOS/04_servers.md)).
 - **Point a forge to a key.** `pixi run genkey use NAME` changes which key `github.com` (or a server) uses, then tests it.
 - **Set up a new host.** `pixi run genkey bck-up load --email me@x.org --from-wallet --deploy` restores your keys and writes their `Host` blocks: [TUTOS/03_wallet.md](TUTOS/03_wallet.md).
 

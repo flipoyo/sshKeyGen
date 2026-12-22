@@ -41,6 +41,19 @@ ssh htb1
 
 You should see: the server's prompt.
 
+## Make a key per label
+
+```bash
+pixi run genkey create --email me@example.org --server htb1 --host laptop --level a1
+ssh htb1-a1
+```
+
+You should see: the key `id_ed25519_htb1_laptop_a1`, the alias `Host htb1-a1`, then the
+server's prompt. A label is any short word of letters and digits (1 to 16), such as `a1` or `b2`.
+
+A key per label isolates access only if each label logs in as its own account (`--user`), or the
+server restricts each key. What a label means is the server administrator's: genkey knows no list.
+
 ## Make a deploy key, on the server
 
 ```bash

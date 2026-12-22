@@ -36,6 +36,7 @@ graph LR
 | `~/.ssh/` | your key files: the private one is locked by its passphrase |
 | `~/.ssh/config` | the shortcuts that say which key each forge uses; change them with `genkey use NAME` |
 | `~/.cgs/.ukey/` | the sealed files; `pixi run genkey where` shows them |
+| `htb1-a1` style names | a key per label on a server: `--level a1` makes the alias `<server>-<label>` (card 04) |
 | the forge | public keys only, never a private one |
 | `genkey local-memory-clean-up` | removes clipboard, trash, stray key files and history traces (card 06) |
 | your wallet | one dated archive item per backup, outside genkey (card 03) |
