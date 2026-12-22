@@ -1,4 +1,4 @@
-# genkey v2.0.1
+# genkey v2.1.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -20,6 +20,7 @@ pixi run genkey create --email you@example.org --git-provider github --deploy-ke
 # Unlock a git-crypt repository from your sealed key, then lock it again (TUTOS/05_git_crypt.md)
 pixi run genkey crypt-unlock ../NAME --email you@example.org
 pixi run genkey crypt-lock ..
+# or open it for one command only: pixi run genkey crypt-run ../NAME --email you@example.org -- COMMAND
 ```
 
 Put your e-mail, where the key goes (`--git-provider github`, `gitlab` or `codeberg`, or
@@ -56,7 +57,7 @@ Four lines you may be looking for:
 - **Keep a copy in Bitwarden.** `pixi run genkey bck-up create --email me@x.org --to-wallet` (one dated item per backup) and `bck-up load --email me@x.org --from-wallet`: see [TUTOS/03_wallet.md](TUTOS/03_wallet.md).
 - **Point a forge to a key.** `pixi run genkey use NAME` changes which key `github.com` (or a server) uses, then tests it.
 
-Why it is safe, and where it stops: [docs/concepts.md](docs/concepts.md).
+Why it is safe, and where it stops: [docs/concepts.md](docs/concepts.md), [docs/secrets.md](docs/secrets.md).
 For ssh and Git themselves, see [docs/ssh-git-guide.md](docs/ssh-git-guide.md).
 
 ## How it is built

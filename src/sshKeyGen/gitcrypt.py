@@ -7,16 +7,46 @@ git-crypt 0.8.0 reads ``unlock -`` from stdin, so no temporary key file exists.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
+import signal
 import subprocess
+import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from .keygen import UNIVERSAL_KEY_DIR, UNIVERSAL_KEY_DIR_ENV, KeyGenError
 
 MAGIC = b"\0GITCRYPT\0"
+DEFAULT_REMAIN = 5
+MAX_REMAIN = 1440
+PID_FILE = "genkey-relock.pid"
+HELPER_MARKER = "genkey-relock"
+# The detached helper (D7): sleeps to the end time, then runs ``crypt-lock`` (never --force),
+# then removes its pid file if the file still holds its own pid. No secret is in its arguments.
+HELPER_CODE = (
+    "import os, subprocess, sys, time\n"
+    "end, tree, pidfile = float(sys.argv[2]), sys.argv[3], sys.argv[4]\n"
+    "while True:\n"
+    "    left = end - time.time()\n"
+    "    if left <= 0:\n"
+    "        break\n"
+    "    time.sleep(min(left, 30.0))\n"
+    "null = subprocess.DEVNULL\n"
+    "subprocess.run([sys.executable, '-m', 'sshKeyGen', 'crypt-lock', tree],\n"
+    "               stdin=null, stdout=null, stderr=null, check=False)\n"
+    "try:\n"
+    "    if open(pidfile).read().strip() == str(os.getpid()):\n"
+    "        os.unlink(pidfile)\n"
+    "except OSError:\n"
+    "    pass\n"
+)
 STDERR_LIMIT = 200
 _NAME_PART = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -50,6 +80,17 @@ class LockReport:
     remaining: list[str]
 
 
+@dataclass(frozen=True)
+class UnlockReport:
+    """What a timed unlock set up: when the repository relocks, and by what."""
+
+    repo: Path
+    relock_at: datetime  # local time
+    minutes: int
+    mechanism: str  # "systemd" | "helper"
+    replaced: bool  # an earlier timer of this repository was replaced (D8)
+
+
 def _tail(raw: bytes | None) -> str:
     text = (raw or b"").decode("utf-8", "replace").strip()
     text = " ".join(text.split())
@@ -81,6 +122,97 @@ def _git_dir(work_tree: Path) -> Path:
 def _has_key(git_dir: Path) -> bool:
     keys = git_dir / "git-crypt" / "keys"
     return keys.is_dir() and any(p.is_file() for p in keys.iterdir())
+
+
+class _Terminated(BaseException):
+    """SIGTERM reached ``GitCrypt.run``: the command is gone, the relock still happens."""
+
+
+def _raise_terminated(signum: int, frame: Any) -> None:
+    raise _Terminated()
+
+
+def _relock_after_run(tree: Path, name: str) -> None:
+    try:
+        report = GitCrypt.lock_all(tree)
+        reason = report.skipped[0][1] if report.skipped else ""
+    except GitCryptError as exc:
+        reason = str(exc)
+    if reason:
+        print(f"warning: {name} could not be relocked: {reason}; run genkey crypt-lock", file=sys.stderr)
+
+
+def _local_now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _read_cmdline(pid: int) -> bytes | None:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+
+
+def _unit(tree: Path) -> str:
+    return "genkey-relock-" + hashlib.sha256(str(tree).encode()).hexdigest()[:12]
+
+
+def _check_minutes(minutes: int) -> int:
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_REMAIN:
+        raise GitCryptError(f"the time before relock is 1 to {MAX_REMAIN} minutes")
+    return minutes
+
+
+def _try(runner: Callable[..., Any], args: list[str]) -> Any | None:
+    """Run a small tool through the seam; None when it cannot be run."""
+    try:
+        return runner(args, capture_output=True, check=False)
+    except OSError:
+        return None
+
+
+def _systemd_ok(runner: Callable[..., Any], which: Callable[[str], str | None]) -> bool:
+    """systemd-run and systemctl are on the path and a user manager answers."""
+    if not which("systemd-run") or not which("systemctl"):
+        return False
+    done = _try(runner, ["systemctl", "--user", "show", "--property=Version"])
+    return done is not None and done.returncode == 0
+
+
+def _cancel(
+    tree: Path,
+    git_dir: Path,
+    runner: Callable[..., Any],
+    which: Callable[[str], str | None],
+    kill: Callable[[int, int], None],
+    read_cmdline: Callable[[int], bytes | None],
+) -> bool:
+    """Stop an earlier timer or helper of this tree. True when one existed."""
+    existed = False
+    if _systemd_ok(runner, which):
+        unit = _unit(tree)
+        active = _try(runner, ["systemctl", "--user", "is-active", "--quiet", f"{unit}.timer"])
+        existed = active is not None and active.returncode == 0
+        _try(runner, ["systemctl", "--user", "stop", f"{unit}.timer", f"{unit}.service"])
+    pidfile = git_dir / PID_FILE
+    try:
+        pid = int(pidfile.read_text().strip())
+    except (OSError, ValueError):
+        pid = 0
+    if pid > 1:
+        cmd = read_cmdline(pid)
+        if cmd is not None and HELPER_MARKER.encode() in cmd and str(tree).encode() in cmd:
+            try:
+                kill(pid, signal.SIGTERM)
+                existed = True
+            except OSError:
+                pass
+    if pidfile.exists() or pidfile.is_symlink():
+        try:
+            pidfile.unlink()
+        except OSError:
+            pass
+    return existed
 
 
 class GitCrypt:
@@ -173,6 +305,151 @@ class GitCrypt:
                 continue
             locked.append(tree)
         return LockReport(locked, skipped, _remaining(skipped))
+
+    @staticmethod
+    def schedule_relock(
+        work_tree: Path,
+        remain_minutes: int,
+        *,
+        runner: Callable[..., Any] = subprocess.run,
+        which: Callable[[str], str | None] = shutil.which,
+        clock: Callable[[], datetime] = _local_now,
+        spawn: Callable[..., Any] = subprocess.Popen,
+        kill: Callable[[int, int], None] = os.kill,
+        read_cmdline: Callable[[int], bytes | None] = _read_cmdline,
+    ) -> UnlockReport:
+        """Close the repository by itself in N minutes: ``genkey crypt-lock`` by a timer, never --force.
+
+        A systemd user timer where one answers, else a detached helper (D7). An earlier timer of
+        the same repository is replaced (D8). Nothing in the command or its arguments is secret.
+        """
+        minutes = _check_minutes(remain_minutes)
+        tree = Path(work_tree).resolve()
+        git_dir = _git_dir(tree)
+        relock_at = clock() + timedelta(minutes=minutes)
+        replaced = _cancel(tree, git_dir, runner, which, kill, read_cmdline)
+        command = [sys.executable, "-m", "sshKeyGen", "crypt-lock", str(tree)]
+        if _systemd_ok(runner, which):
+            unit = _unit(tree)
+            args = ["systemd-run", "--user", "--quiet", "--collect", f"--on-active={minutes}m", f"--unit={unit}",
+                    f"--setenv=PATH={os.environ.get('PATH', '')}", "--", *command]
+            done = _try(runner, args)
+            if done is None or done.returncode != 0:
+                why = _tail(getattr(done, "stderr", None)) or "systemd-run did not start the timer"
+                raise GitCryptError(f"could not schedule the relock: {why}")
+            return UnlockReport(tree, relock_at, minutes, "systemd", replaced)
+        pidfile = git_dir / PID_FILE
+        helper = [sys.executable, "-c", HELPER_CODE, HELPER_MARKER, repr(relock_at.timestamp()), str(tree), str(pidfile)]
+        try:
+            proc = spawn(
+                helper,
+                start_new_session=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            fd = os.open(pidfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(f"{proc.pid}\n")
+        except OSError as exc:
+            raise GitCryptError(f"could not schedule the relock: {exc.strerror or 'error'}") from exc
+        return UnlockReport(tree, relock_at, minutes, "helper", replaced)
+
+    @staticmethod
+    def cancel_relock(
+        work_tree: Path,
+        *,
+        runner: Callable[..., Any] = subprocess.run,
+        which: Callable[[str], str | None] = shutil.which,
+        kill: Callable[[int, int], None] = os.kill,
+        read_cmdline: Callable[[int], bytes | None] = _read_cmdline,
+    ) -> bool:
+        """Stop the timer or helper of this repository (``crypt-run`` ends its fallback timer with it). True when one existed."""
+        tree = Path(work_tree).resolve()
+        return _cancel(tree, _git_dir(tree), runner, which, kill, read_cmdline)
+
+    @staticmethod
+    def unlock_timed(
+        work_tree: Path,
+        key: bytes,
+        remain_minutes: int = DEFAULT_REMAIN,
+        *,
+        runner: Callable[..., Any] = subprocess.run,
+        which: Callable[[str], str | None] = shutil.which,
+        clock: Callable[[], datetime] = _local_now,
+        spawn: Callable[..., Any] = subprocess.Popen,
+        **seams: Any,
+    ) -> UnlockReport:
+        """``unlock`` then ``schedule_relock``; if scheduling fails the repository is locked again at once."""
+        _check_minutes(remain_minutes)
+        GitCrypt.unlock(work_tree, key)
+        try:
+            return GitCrypt.schedule_relock(
+                work_tree, remain_minutes, runner=runner, which=which, clock=clock, spawn=spawn, **seams
+            )
+        except GitCryptError as exc:
+            why = str(exc)
+            try:
+                report = GitCrypt.lock_all(Path(work_tree))
+                left = "" if not report.skipped else "; it could not be locked again: run genkey crypt-lock"
+            except GitCryptError as err:
+                left = f"; it could not be locked again ({err}): run genkey crypt-lock"
+            raise GitCryptError(f"{why}{left}") from None
+
+    @staticmethod
+    def run(
+        work_tree: Path,
+        key: bytes,
+        argv: Sequence[str],
+        *,
+        runner: Callable[..., Any] = subprocess.run,
+    ) -> int:
+        """Unlock, run ``argv`` with the caller's environment, input, output and folder, relock in a ``finally``.
+
+        Returns the command's exit status (a signal ``s`` as 128 + s; not found 127; not runnable 126).
+        A repository already unlocked is left unlocked as found.
+        """
+        if not argv:
+            raise GitCryptError("no command to run")
+        tree = Path(work_tree)
+        already = GitCrypt.is_unlocked(tree)
+        try:
+            name = GitCrypt.repo_name(tree)
+        except GitCryptError:
+            name = tree.name or "the repository"
+        if already:
+            print(f"note: {name} was already unlocked: left unlocked", file=sys.stderr)
+        else:
+            GitCrypt.unlock(tree, key)
+        code = 0
+        missing = ""
+        previous = None
+        try:
+            try:
+                previous = signal.signal(signal.SIGTERM, _raise_terminated)
+            except ValueError:  # not the main thread
+                previous = None
+            try:
+                done = runner(list(argv), check=False)
+                rc = int(done.returncode)
+                code = 128 - rc if rc < 0 else rc
+            except FileNotFoundError:
+                code, missing = 127, f"command not found: {argv[0]}"
+            except PermissionError:
+                code, missing = 126, f"command not runnable: {argv[0]}"
+            except KeyboardInterrupt:
+                code = 128 + signal.SIGINT
+            except _Terminated:
+                code = 128 + signal.SIGTERM
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
+            if not already:
+                _relock_after_run(tree, name)
+        if missing:
+            print(missing, file=sys.stderr)
+        return code
 
 
 REFUSED_CONFIG = "its git configuration runs a program (filter): not locked"

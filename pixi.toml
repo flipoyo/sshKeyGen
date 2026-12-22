@@ -1,6 +1,6 @@
 [workspace]
 name = "sshKeyGen"
-version = "2.0.1"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pyproject.toml
+version = "2.1.0"  # SemVer 2.0.0; must equal sshKeyGen.__version__ and pyproject.toml
 license = "Apache-2.0"
 license-file = "LICENSE"
 # Same channels, platforms and Python as atCGS, so both observe one environment.

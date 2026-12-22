@@ -25,6 +25,28 @@ def isolated(tmp_path, monkeypatch):
     return home
 
 
+@pytest.fixture(autouse=True)
+def harmless_relock_scheduler(request, monkeypatch):
+    """No test starts a real ``systemd-run`` timer, ``systemctl`` call or detached helper.
+
+    ``crypt-unlock`` and ``crypt-run`` schedule a relock through ``GitCrypt.schedule_relock`` and end it with
+    ``GitCrypt.cancel_relock``; both are replaced by fakes here. ``tests/test_crypt_relock.py`` is exempt: it
+    passes its own fakes through the injected seams (``runner``, ``which``, ``spawn``) and never reaches a real tool.
+    """
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_crypt_relock":
+        return
+    import datetime
+
+    from sshKeyGen.gitcrypt import GitCrypt, UnlockReport
+
+    def schedule_relock(work_tree, remain_minutes, **_seams):
+        at = datetime.datetime.now() + datetime.timedelta(minutes=remain_minutes)
+        return UnlockReport(work_tree, at, remain_minutes, "systemd", False)
+
+    monkeypatch.setattr(GitCrypt, "schedule_relock", staticmethod(schedule_relock))
+    monkeypatch.setattr(GitCrypt, "cancel_relock", staticmethod(lambda work_tree, **_seams: False))
+
+
 @pytest.fixture
 def agent(monkeypatch):
     """A private ssh-agent, killed at the end of the test."""

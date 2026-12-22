@@ -9,6 +9,9 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
   the logic of ``genkey use``; ``KeyGen.set_identity_file`` is its one edit.
 * ``CleanItem``, ``CleanReport``, ``CleanOptions``, ``CleanCancelled``, ``LocalEnv``, ``explore`` and ``clean_up``:
   the local memory clean-up of ``genkey local-memory-clean-up`` (package ``sshKeyGen.cleanup``).
+* ``secret`` (``read_secret``, ``wipe``, ``is_tmpfs``, ``adopt_from_wallet``, the three sources), ``UnlockReport``
+  with ``DEFAULT_REMAIN`` and ``MAX_REMAIN`` of ``gitcrypt``, and ``identity`` (``list_identities``, ``IdentityList``,
+  ``IdentityView``, ``KeyView``): the git-crypt key from the wallet, the timed relock and ``genkey identity list``.
 """
 
 from sshKeyGen.archive import (
@@ -24,7 +27,7 @@ from sshKeyGen.archive import (
     unpack_store,
 )
 from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv, clean_up, explore
-from sshKeyGen.gitcrypt import GitCrypt, GitCryptError, LockReport
+from sshKeyGen.gitcrypt import DEFAULT_REMAIN, MAX_REMAIN, GitCrypt, GitCryptError, LockReport, UnlockReport
 from sshKeyGen.hosts import HostEntry, read_host
 from sshKeyGen.keygen import (
     BACKUP_INFO,
@@ -57,35 +60,58 @@ try:  # the wallet adapters import keygen, never the reverse; absent only in a t
 except ImportError:  # pragma: no cover
     pass
 
+from sshKeyGen.identity import IdentityList, IdentityView, KeyView, list_identities
+from sshKeyGen.secret import (
+    AttachmentSource,
+    FdSource,
+    PromptSource,
+    SecretSource,
+    adopt_from_wallet,
+    is_tmpfs,
+    read_secret,
+    wipe,
+)
+
 __all__ = [
     "ARCHIVE_SUFFIX",
     "BACKUP_INFO",
     "BLOB_MAGIC",
     "BLOB_MAX",
     "CRYPT_INFO",
+    "DEFAULT_REMAIN",
+    "MAX_REMAIN",
     "WALLETS",
     "ArchiveError",
     "ArchiveInfo",
+    "AttachmentSource",
     "BitwardenAdapter",
     "CleanCancelled",
     "CleanItem",
     "CleanOptions",
     "CleanReport",
+    "FdSource",
     "GitCrypt",
     "GitCryptError",
     "HostEntry",
+    "IdentityList",
+    "IdentityView",
     "KeyGen",
     "KeyGenError",
+    "KeyView",
     "LocalEnv",
     "LockReport",
     "PolicyError",
+    "PromptSource",
+    "SecretSource",
     "SshKey",
     "StoreFile",
     "UniversalKeyError",
+    "UnlockReport",
     "UseReport",
     "WalletAdapter",
     "WalletError",
     "__version__",
+    "adopt_from_wallet",
     "archive_info",
     "archive_name",
     "check_key_passphrase",
@@ -97,9 +123,13 @@ __all__ = [
     "derive",
     "explore",
     "get_adapter",
+    "is_tmpfs",
     "item_title",
     "key_name",
+    "list_identities",
     "pack_store",
     "read_host",
+    "read_secret",
     "unpack_store",
+    "wipe",
 ]

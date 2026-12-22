@@ -3,6 +3,32 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.1.0
+
+Nothing breaks: every command of 2.0.1 keeps its options and its output, except the stderr warning of
+`crypt-unlock`, which now says when the repository relocks.
+
+- `genkey crypt-add REPO --from-wallet ITEM [--attachment NAME]`: the git-crypt key goes from one
+  attachment of a wallet item into your crypt store through memory only, with no file and no clipboard;
+  the repository is unlocked to check the key and locked again, and a name already held or a repository
+  already unlocked is refused before any change. Your master password still comes from `getpass` or
+  `--password-fd`, never from a clipboard.
+- `genkey crypt-unlock` now relocks by itself: after 5 minutes, or `--remain MINUTES` (1 to 1440), by a
+  systemd user timer, or by a detached helper where systemd is absent. A second `--remain` replaces the
+  timer and prints the new time. The relock is `genkey crypt-lock`, which never forces: a tree with
+  uncommitted changes stays open and is named. The systemd command carries your `PATH` so `git-crypt` is
+  found.
+- New `genkey crypt-run REPO --email EMAIL -- COMMAND`: opens the repository, runs the command with
+  your environment and folder unchanged, closes it whatever the exit, and exits with the command's
+  status (126 cannot be run, 127 not found, 128 plus the signal). A repository found open is left open.
+  A fallback timer closes it if genkey is killed, and ends when the repository is closed again.
+- New `genkey identity list [--email EMAIL ...]`: read-only; for each e-mail you give, by rank, its keys
+  and its crypt repositories, and `<uid>.ukey  belongs to another identity` for each file none opens.
+- New rule S15 (no printed line pairs an e-mail with a uid), S13 (a repository is closed by default) and
+  S14 (a git-crypt key from the wallet never rests on a filesystem). New `docs/secrets.md` says what is
+  and is not guaranteed; card 05 follows. New modules `sshKeyGen.secret` and `sshKeyGen.identity`;
+  `GitCrypt` gains `unlock_timed`, `schedule_relock`, `cancel_relock` and `run`.
+
 ## 2.0.1
 
 Corrections made after the first real use of 2.0.0. The wallet layout of 2.0.0 (one entry

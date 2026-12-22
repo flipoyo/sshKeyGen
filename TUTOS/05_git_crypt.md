@@ -5,7 +5,7 @@
 **What.** Unlock a git-crypt repository with your master password, and lock it again.
 **Why.** The repository key is sealed like your ssh keys, never copied by hand.
 **Who.** You, once per repository, then every session.
-**How.** `crypt-init` or `crypt-add`, `crypt-unlock`, work, `crypt-lock`.
+**How.** `crypt-init` or `crypt-add`, `crypt-unlock` or `crypt-run`, it relocks.
 **You need:** card 02, `git-crypt` 0.7 or later (the pixi environment has 0.8.0; an older system one fails with `git-crypt export-key failed: no filename specified`), a master password, asked twice the first time (`Again:`). **Time:** 10 minutes.
 
 ```mermaid
@@ -28,13 +28,15 @@ a file committed earlier stays in plain text.
 You should see: the name `OWNER/NAME` stored. The store is `~/.cgs/.ukey/<uid>.crypt.ukey`;
 `pixi run genkey where` shows it, and card 03 backs it up.
 
-## Seal one that is already encrypted
+## Seal a key from your wallet
 
 ```bash
-pixi run genkey crypt-add ../NAME --email me@example.org --name OWNER/NAME
+pixi run genkey crypt-add ../NAME --from-wallet ITEM --email me@example.org --name OWNER/NAME
 ```
 
-Run it on a clone you unlocked by hand. You should see: the name stored.
+The key is the one attachment of the wallet item `ITEM` (`--attachment NAME` when there are
+several). It goes to memory and to git-crypt, never to a file. You should see: the name stored,
+then locked again. No wallet: unlock the clone by hand, run `crypt-add` without `--from-wallet`.
 
 ## Unlock
 
@@ -43,8 +45,17 @@ git clone git@github.com:OWNER/NAME.git ../NAME
 pixi run genkey crypt-unlock ../NAME --email me@example.org
 ```
 
-You should see: a warning that the key stays in `.git/git-crypt/` until `crypt-lock`, then
-readable files.
+It relocks by itself after 5 minutes: `--remain` alone means 5, `--remain 30` thirty (1 to 1440).
+You should see: a warning that the key stays in `.git/git-crypt/` until the relock, `relock: HH:MM:SS`, readable files.
+
+## Run one command
+
+```bash
+pixi run genkey crypt-run ../NAME --email me@example.org -- make deploy
+```
+
+It opens the repository, runs the command, closes it whatever the exit. You should see: the
+command's output, and its exit status.
 
 ## Work, then lock
 
@@ -52,30 +63,28 @@ readable files.
 pixi run genkey crypt-lock ..
 ```
 
-No password is asked. `DIR` is searched, and the repositories directly below it: `..` is the
-folder holding your repositories, `~` your home. You should see: the repositories locked, then what remains on this
-machine. Status 1 means a tree with uncommitted changes was skipped: commit, run it again.
+No password is asked; `..` holds your repositories, `~` is your home. You should see: the
+repositories locked. Status 1: a tree with uncommitted changes was skipped, commit, run again.
+
+## See who holds what
+
+```bash
+pixi run genkey identity list --email me@example.org --email me@example.net
+```
+
+You should see, per identity by rank (never an e-mail beside a hash): its keys and its crypt
+repositories, and `belongs to another identity` for a file no given e-mail opens.
 
 ## On a host
 
 ```bash
 ssh htb1 'mkdir -p -m 700 ~/.cgs/.ukey'
 scp ~/.cgs/.ukey/<uid>.ukey ~/.cgs/.ukey/<uid>.crypt.ukey htb1:.cgs/.ukey/
-pixi run genkey load --email me@example.org
-pixi run genkey crypt-unlock ../NAME --email me@example.org
-pixi run genkey crypt-lock ~
 ```
 
-Run the last three on the host, then clean the machine (`local-memory-clean-up --email me@example.org`, [card 06](06_clean_a_machine.md)) before you delete the sealed files. You should see: your keys in the agent, then the files
-encrypted again. What a session leaves:
-
-| What | After `crypt-lock` | To remove it |
-| --- | --- | --- |
-| The two sealed files in `~/.cgs/.ukey/` | stay | `rm ~/.cgs/.ukey/<uid>.*` (also the `.bak`) |
-| The key in `.git/git-crypt/` | gone | `crypt-lock` |
-| The decrypted files | encrypted again | `crypt-lock` |
-| A tree with uncommitted changes | still unlocked, named | commit, `crypt-lock` |
-| The ssh keys in the agent | until their lifetime ends | `ssh-add -D` |
+On the host: `load`, then `crypt-run` or `crypt-unlock`, then clean the machine
+(`local-memory-clean-up --email me@example.org`, [card 06](06_clean_a_machine.md)) before you delete
+the sealed files and run `ssh-add -D`. Commit, then `crypt-lock`. What a session leaves, and the limits: [docs/secrets.md](../docs/secrets.md).
 
 ## If it fails
 

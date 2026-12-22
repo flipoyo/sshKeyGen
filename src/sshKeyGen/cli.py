@@ -30,10 +30,17 @@ No logic lives here (ticket, section 3). Every field has a name:
 
     genkey crypt-init [REPO] --email me@x.org [--name OWNER/NAME]    git-crypt init, then keep the key under your master password
     genkey crypt-add [REPO] --email me@x.org [--name OWNER/NAME]     keep the key of a repository you unlocked by hand
-    genkey crypt-unlock [REPO] --email me@x.org [--name OWNER/NAME]  take the key from the store and unlock REPO
+    genkey crypt-add [REPO] --email me@x.org --from-wallet ITEM [--attachment NAME] [--wallet NAME] [--name OWNER/NAME]
+                                                                     keep the key held by a wallet item, no file made
+    genkey crypt-unlock [REPO] --email me@x.org [--remain [MINUTES]] [--name OWNER/NAME]
+                                                                     unlock REPO, relocked after 5 minutes or MINUTES (1 to 1440)
+    genkey crypt-run [REPO] --email me@x.org [--remain MINUTES] [--name OWNER/NAME] -- COMMAND [ARG ...]
+                                                                     unlock REPO, run COMMAND, relock whatever happens
     genkey crypt-lock [DIR]                                          end a session: lock every unlocked repository under DIR
                                                                      (asks no password; says what remains on this machine;
                                                                      exit status 1 if a tree was skipped: its key is still on disk)
+
+    genkey identity list [--email E ...] [--password-fd N ...]       what each identity holds (read-only; ranks, no e-mail, no uid beside it)
 
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
                                  [--email E] [--password-fd N]
@@ -41,7 +48,7 @@ No logic lives here (ticket, section 3). Every field has a name:
 
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
 whatever the URL's form; --name overrides it. The git-crypt key stays in REPO/.git/git-crypt/ while
-the repository is unlocked, and until genkey crypt-lock.
+the repository is unlocked, until it relocks (crypt-unlock and crypt-run relock by themselves) or genkey crypt-lock.
 
 A key goes to a git provider (--git-provider github, gitlab or codeberg) or to any ssh
 server (--server NAME, e.g. htb1 or localhost), never both. With neither, genkey makes
@@ -75,7 +82,7 @@ from pathlib import Path
 
 from sshKeyGen import cleanup
 from sshKeyGen.cleanup.report import safe_text
-from sshKeyGen.gitcrypt import GitCrypt
+from sshKeyGen.gitcrypt import GitCrypt, GitCryptError
 from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
     PLATFORMS,
@@ -94,7 +101,8 @@ from sshKeyGen.keygen import (
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", "wallet", "bck-up", *CRYPT_COMMANDS}
+            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", *CRYPT_COMMANDS}
+DEFAULT_REMAIN, MAX_REMAIN, RUN_REMAIN = 5, 1440, 60  # minutes: crypt-unlock's default, the longest, crypt-run's fallback timer
 WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
 _BW_ABSENT = "bw (the Bitwarden command-line tool) was not found: install it, then run: bw login"
 _BW_LOCKED = ("Bitwarden is locked: run bw unlock, then export the BW_SESSION line it prints, "
@@ -185,6 +193,21 @@ def _wallet_module():
 def _archive_module():
     """The archive module (lane L1), imported only when a bck-up or wallet command runs."""
     return importlib.import_module("sshKeyGen.archive")
+
+
+def _secret_module():
+    """The secret module (A4), imported only when ``crypt-add --from-wallet`` runs."""
+    return importlib.import_module("sshKeyGen.secret")
+
+
+def _identity_module():
+    """The identity module (A6), imported only when ``identity list`` runs."""
+    return importlib.import_module("sshKeyGen.identity")
+
+
+def _now() -> datetime.datetime:
+    """The local time (a test replaces it): the end time the warning of crypt-unlock shows."""
+    return datetime.datetime.now()
 
 
 def _wallet_names() -> tuple[str, ...]:
@@ -333,8 +356,9 @@ def _parser() -> argparse.ArgumentParser:
     passphrase_choice(us)
     crypt_help = {
         "crypt-init": "git-crypt init in REPO, then keep its key under your master password",
-        "crypt-add": "keep the key of a repository already unlocked, under your master password",
-        "crypt-unlock": "take REPO's key from the store and unlock it; the key stays in .git/git-crypt/ until crypt-lock",
+        "crypt-add": "keep the key of a repository already unlocked (or, with --from-wallet, held by a wallet item)",
+        "crypt-unlock": "take REPO's key from the store and unlock it; it relocks by itself (5 minutes, or --remain)",
+        "crypt-run": "unlock REPO, run COMMAND (after --), relock whatever the exit; exit status is COMMAND's",
     }
     for command, text in crypt_help.items():
         cp = sub.add_parser(command, help=text)
@@ -343,6 +367,31 @@ def _parser() -> argparse.ArgumentParser:
         cp.add_argument("--name", dest="repo_name", metavar="OWNER/NAME",
                         help="the name to keep the key under (default: OWNER/NAME of the origin remote)")
         cp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
+        if command == "crypt-add":
+            cp.add_argument("--from-wallet", metavar="ITEM",
+                            help="take the git-crypt key from the one attachment of this wallet item (no file is made; "
+                                 "the repository must be locked)")
+            cp.add_argument("--attachment", metavar="NAME", help="with --from-wallet: the attachment to read, when the item has several")
+            cp.add_argument("--wallet", choices=wallets, default=None, metavar="NAME",
+                            help=f"with --from-wallet: which password manager (default: {wallets[0]})")
+        elif command == "crypt-unlock":
+            cp.add_argument("--remain", nargs="?", const=str(DEFAULT_REMAIN), default=None, metavar="MINUTES",
+                            help=f"relock after MINUTES ({1} to {MAX_REMAIN}); alone, or absent: {DEFAULT_REMAIN}. "
+                                 "A second --remain on an unlocked repository replaces the timer")
+        elif command == "crypt-run":
+            cp.add_argument("--remain", default=None, metavar="MINUTES",
+                            help=f"a fallback timer ({1} to {MAX_REMAIN}, default {RUN_REMAIN}) that relocks if genkey is killed; "
+                                 "it is not the length of the run")
+            cp.add_argument("command_argv", nargs=argparse.REMAINDER, metavar="-- COMMAND",
+                            help="the command to run, after --; it gets your environment and folder unchanged")
+    idn = sub.add_parser("identity", help="what each identity holds (list)")
+    isub = idn.add_subparsers(dest="identity_action", required=True, metavar="{list}")
+    il = isub.add_parser("list", help="per --email given: its keys and crypt repositories; then the files no --email opens. "
+                                      "Read-only; never an e-mail beside a uid")
+    il.add_argument("--email", dest="emails", action="append", metavar="EMAIL",
+                    help="your login; give it again for each other identity (shown by rank: identity 1, identity 2 ...)")
+    il.add_argument("--password-fd", dest="password_fds", action="append", type=int, metavar="N",
+                    help="read a master password from file descriptor N; once per --email, in order (without it, each is asked)")
     cl = sub.add_parser("crypt-lock", help="lock every unlocked git-crypt repository under DIR; asks no password")
     cl.add_argument("directory", nargs="?", default=".", metavar="DIR", help="a folder (default: .)")
     lm = sub.add_parser("local-memory-clean-up", help="clean the clipboard, trash, stray key files, agent and shell "
@@ -377,9 +426,31 @@ def _merge(parser: argparse.ArgumentParser, args: argparse.Namespace, name: str,
     setattr(args, name, value or "")
 
 
+def _remain(parser: argparse.ArgumentParser, text: str | None, default: int | None) -> int | None:
+    """``--remain`` as whole minutes, 1 to 1440; a usage error (2) otherwise."""
+    if text is None:
+        return default
+    if not re.fullmatch(r"[0-9]{1,6}", text) or not 1 <= int(text) <= MAX_REMAIN:
+        parser.error(f"--remain is a whole number of minutes from 1 to {MAX_REMAIN}")
+    return int(text)
+
+
 def _parse(argv: list[str]) -> argparse.Namespace:
     parser = _parser()
+    command_argv: list[str] = []
+    if argv and argv[0] == "crypt-run" and "--" in argv:  # everything after the first -- is the command, untouched
+        cut = argv.index("--")
+        argv, command_argv = argv[:cut], argv[cut + 1:]
     args = parser.parse_args(argv)
+    if args.command == "crypt-run" and args.command_argv:
+        # REMAINDER swallowed the options that follow REPO (the real command was cut off above): parse them again, REPO last
+        args = parser.parse_args([argv[0], *args.command_argv, args.repo])
+    if args.command == "identity":
+        return _parse_identity(parser, args)
+    if args.command == "crypt-run":
+        if not command_argv:
+            parser.error("crypt-run needs a command after --, e.g.  genkey crypt-run REPO --email E -- make")
+        args.command_argv = command_argv
     fd = getattr(args, "password_fd", None)
     if fd is not None and not 0 <= fd <= MAX_FD:
         parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
@@ -392,7 +463,16 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         _merge(parser, args, "name", required=True)
         return args
     _merge(parser, args, "email", required=True)
-    if args.command in CRYPT_COMMANDS:
+    if args.command in CRYPT_COMMANDS or args.command == "crypt-run":
+        if args.command == "crypt-add":
+            args.label = "crypt-add"
+            if (args.attachment or args.wallet) and not args.from_wallet:
+                parser.error("--attachment and --wallet go with --from-wallet")
+            args.wallet = args.wallet or _wallet_names()[0]
+        if args.command == "crypt-unlock":
+            args.remain = _remain(parser, args.remain, None)
+        if args.command == "crypt-run":
+            args.remain = _remain(parser, args.remain, RUN_REMAIN)
         if args.repo_name is not None:
             try:
                 args.repo_name = _check_crypt_name(args.repo_name)
@@ -436,6 +516,17 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     if args.command in {"load", "export", "make-universal"}:
         _merge(parser, args, "name", required=args.command != "load")
         args.name = args.name or None
+    return args
+
+
+def _parse_identity(parser: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Namespace:
+    emails, fds = args.emails or [], args.password_fds or []
+    for fd in fds:
+        if not 0 <= fd <= MAX_FD:
+            parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
+    if fds and len(fds) != len(emails):
+        parser.error(f"give --password-fd once per --email ({len(emails)} e-mail(s), {len(fds)} descriptor(s)), or not at all")
+    args.emails, args.fds = emails, fds
     return args
 
 
@@ -952,32 +1043,110 @@ def _early_export_check(args: argparse.Namespace) -> None:
     raise KeyGenError(message)
 
 
+def _relock_warning(at: datetime.datetime) -> None:
+    """S10, S13: always said on stderr first, with the end time the plan will have."""
+    print("warning: the git-crypt key stays in .git/git-crypt/ of this repository until it relocks at "
+          f"{at.strftime('%H:%M:%S')} or until genkey crypt-lock", file=sys.stderr)
+    sys.stderr.flush()
+
+
+def _relock_line(report) -> str:
+    """``relock: HH:MM:SS (in N minutes, by systemd timer)``; a replaced timer is said (D8)."""
+    how = "systemd timer" if report.mechanism == "systemd" else "background helper"
+    when = f"{report.relock_at.strftime('%H:%M:%S')} (in {report.minutes} minutes, by {how})"
+    return f"relock: replaced the earlier timer; {when}" if report.replaced else f"relock: {when}"
+
+
+def _crypt_add_from_wallet(args: argparse.Namespace, repo: Path, name: str, unlocked: bool) -> int:
+    """crypt-add --from-wallet: every refusal before the password and before any change, then the key goes wallet to store."""
+    if unlocked:
+        raise GitCryptError(f"{name} is already unlocked: run genkey crypt-add without --from-wallet")
+    adapter = _check_wallet_tool(args, args.wallet)
+    fd = args.password_fd
+    master = _secret(MASTER_PROMPT, fd)  # getpass or --password-fd, never the clipboard (S14)
+    kg = KeyGen(args.email, master)
+    if not kg.crypt_path().exists() and fd is None and getpass.getpass("Again: ") != master:
+        raise KeyGenError("the two entries differ")  # this password makes the store: typed twice
+    stored = _secret_module().adopt_from_wallet(kg, repo, adapter, args.from_wallet, name=args.attachment,
+                                                repo_name=args.repo_name)
+    print(f"stored {safe_text(stored)} in the crypt store (key read from the wallet, no file made)")
+    print(f"{safe_text(stored)} is locked again")
+    return 0
+
+
+def _crypt_unlock(args: argparse.Namespace, repo: Path, name: str, unlocked: bool) -> int:
+    """crypt-unlock: the key from the store, unlocked, and a relock by a timer (S13); a second --remain replaces it."""
+    minutes = args.remain if args.remain is not None else DEFAULT_REMAIN
+    if unlocked:
+        if args.remain is None:
+            print(f"{name} is already unlocked; left as it is.")
+            return 0
+        _relock_warning(_now() + datetime.timedelta(minutes=minutes))
+        report = GitCrypt.schedule_relock(repo, minutes)  # no password: nothing is read from the store
+        print(f"{name} is already unlocked")
+        print(_relock_line(report))
+        return 0
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    if not kg.crypt_path().exists():
+        raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
+    key = kg.crypt_get(name)
+    _relock_warning(_now() + datetime.timedelta(minutes=minutes))
+    report = GitCrypt.unlock_timed(repo, key, minutes)
+    print(f"unlocked {name}")
+    print(_relock_line(report))
+    return 0
+
+
+def _crypt_run(args: argparse.Namespace) -> int:
+    """crypt-run [REPO] -- COMMAND: unlock, run, relock in a finally; the status is the command's (A5, S13)."""
+    repo = Path(args.repo).expanduser()
+    name = args.repo_name or GitCrypt.repo_name(repo)
+    unlocked = GitCrypt.is_unlocked(repo)
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    if not kg.crypt_path().exists():
+        raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
+    key = kg.crypt_get(name)
+    timer_set = False
+    if not unlocked:  # a fallback timer, so that a killed genkey still ends locked; a repository found open is left open
+        try:
+            GitCrypt.schedule_relock(repo, args.remain)
+            timer_set = True
+        except GitCryptError as error:
+            print(f"warning: no fallback relock could be set: {safe_text(str(error))}", file=sys.stderr)
+    try:
+        return GitCrypt.run(repo, key, list(args.command_argv))
+    finally:
+        if timer_set:
+            _end_fallback_timer(repo)
+
+
+def _end_fallback_timer(repo: Path) -> None:
+    """The command ended: cancel the fallback timer this call set, but only if the repository is closed again
+    (a skipped relock keeps the timer as the safety net). Whatever fails here never changes the exit status."""
+    try:
+        if not GitCrypt.is_unlocked(repo):
+            GitCrypt.cancel_relock(repo)
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+
 def _crypt(args: argparse.Namespace) -> int:
     """crypt-init, crypt-add and crypt-unlock: the repository and its name are checked before the password is asked."""
     repo = Path(args.repo).expanduser()
     name = args.repo_name or GitCrypt.repo_name(repo)
     unlocked = GitCrypt.is_unlocked(repo)
-    if args.command == "crypt-unlock" and unlocked:
-        print(f"{name} is already unlocked; left as it is.")
-        return 0
+    if args.command == "crypt-add" and args.from_wallet:
+        return _crypt_add_from_wallet(args, repo, name, unlocked)
+    if args.command == "crypt-unlock":
+        return _crypt_unlock(args, repo, name, unlocked)
     if args.command == "crypt-add" and not unlocked:
         raise KeyGenError(f"{repo} is not unlocked: unlock it first, then  genkey crypt-add")
     fd = args.password_fd
     master = _secret(MASTER_PROMPT, fd)
     kg = KeyGen(args.email, master)
     exists = kg.crypt_path().exists()
-    if not exists and args.command != "crypt-unlock" and fd is None and getpass.getpass("Again: ") != master:
+    if not exists and fd is None and getpass.getpass("Again: ") != master:
         raise KeyGenError("the two entries differ")  # this password makes the store: typed twice
-    if args.command == "crypt-unlock":
-        if not exists:
-            raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
-        key = kg.crypt_get(name)
-        print(f"The git-crypt key stays in {repo / '.git' / 'git-crypt'} until  genkey crypt-lock  "
-              "(on a machine you do not own, run it before you leave).", file=sys.stderr)
-        sys.stderr.flush()
-        GitCrypt.unlock(repo, key)
-        print(f"unlocked {name}")
-        return 0
     if exists and name in kg.crypt_names():  # before git-crypt init changes the repository
         raise KeyGenError(f"the crypt store already holds {name}")
     key = GitCrypt.init(repo) if args.command == "crypt-init" else GitCrypt.export(repo)
@@ -993,6 +1162,41 @@ def _crypt(args: argparse.Namespace) -> int:
         return 1
     print(f"{name} is kept in your crypt store: use  genkey crypt-unlock  on any machine that has the file.")
     return 0
+
+
+def _identity_list(args: argparse.Namespace) -> int:
+    """identity list: read-only; a person is the rank of the --email given, never an e-mail beside a uid (S15)."""
+    emails = args.emails
+    if args.fds:
+        passwords = [_fd_line(fd) for fd in args.fds]
+    else:  # the prompt names the rank too: a terminal log never pairs an e-mail with a uid
+        passwords = [getpass.getpass(f"Master password for identity {n}: ") for n in range(1, len(emails) + 1)]
+    result = _identity_module().list_identities(list(zip(emails, passwords, strict=True)))
+    known = list(result.known)
+    by_rank = {v.rank: v for v in known} if known and all(isinstance(getattr(v, "rank", None), int) for v in known) else None
+    code = 0
+    for rank, email in enumerate(emails, start=1):
+        if by_rank is not None:  # the 1-based index of the pair, said by identity.py
+            view = by_rank.get(rank)
+        else:  # a copy of identity.py without ``rank``: match by order and e-mail
+            view = known.pop(0) if known and known[0].email.casefold() == email.casefold() else None
+        if view is not None:
+            names = list(view.crypt_repos)
+            crypt = f"{len(names)} repository(ies) in its crypt store" if names else "crypt store: none"
+            print(f"identity {rank}: {len(view.keys)} key(s), {crypt}")
+            for key in view.keys:
+                columns = [key.name, *([key.target] if key.target else []), key.created]
+                print("  " + "  ".join(safe_text(c) for c in columns))
+            for repo_name in names:
+                print(f"  crypt: {safe_text(repo_name)}")
+        else:
+            print(f"identity {rank}: no UniversalKey opens with this e-mail and master password")
+            code = 1
+    for other in result.others:
+        print(f"{safe_text(other)}  belongs to another identity")
+    if not emails:
+        print("give --email E to see what a file holds")
+    return code
 
 
 def _crypt_lock(args: argparse.Namespace) -> int:
@@ -1142,6 +1346,10 @@ def _run(args: argparse.Namespace) -> int:
         return _use(args)
     if args.command in CRYPT_COMMANDS:
         return _crypt(args)
+    if args.command == "crypt-run":
+        return _crypt_run(args)
+    if args.command == "identity":
+        return _identity_list(args)
     fd = args.password_fd
     if args.command == "export":
         _early_export_check(args)

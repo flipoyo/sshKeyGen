@@ -57,6 +57,15 @@ class FakeGitCrypt:
         self.calls, self.unlocked, self.key = [], False, b"\x00secret-key-bytes"
         self.report = None
 
+    @staticmethod
+    def timed_report():
+        """A stand-in for ``UnlockReport`` (A5): the relock at 10:05:00, five minutes, by systemd timer."""
+        import datetime
+        import types
+
+        return types.SimpleNamespace(relock_at=datetime.datetime(2026, 12, 22, 10, 5, 0), minutes=5,
+                                     mechanism="systemd", replaced=False)
+
     def install(self, monkeypatch) -> None:
         fake = self
         target = cli.GitCrypt
@@ -73,6 +82,8 @@ class FakeGitCrypt:
         method("init", fake.key)
         method("export", fake.key)
         method("unlock", None)
+        method("unlock_timed", lambda: fake.timed_report())
+        method("schedule_relock", lambda: fake.timed_report())
         method("lock_all", lambda: fake.report)
 
 
@@ -157,9 +168,11 @@ def test_crypt_unlock_hands_the_stored_key_to_git_crypt_and_warns_first(store, g
     store.path.parent.mkdir(parents=True)
     store.path.write_bytes(b"sealed")
     assert run(["crypt-unlock", str(tmp_path), "--email", EMAIL], PASSWORD) == 0
-    assert ("unlock", tmp_path, b"stored-key") in git.calls
+    assert ("unlock_timed", tmp_path, b"stored-key", 5) in git.calls  # A7: relocks by default, after 5 minutes
     out = capsys.readouterr()
-    assert "until  genkey crypt-lock" in out.err and "stored-key" not in out.out + out.err
+    assert out.err.startswith("warning: the git-crypt key stays in .git/git-crypt/ of this repository until it relocks at ")
+    assert " or until genkey crypt-lock" in out.err and "stored-key" not in out.out + out.err
+    assert out.out.splitlines() == [f"unlocked {REPO_NAME}", "relock: 10:05:00 (in 5 minutes, by systemd timer)"]
 
 
 def test_crypt_unlock_of_an_unlocked_repository_asks_nothing(store, git, capsys, tmp_path):
@@ -175,7 +188,7 @@ def test_crypt_unlock_without_a_store_or_a_name_is_refused(store, git, capsys, t
     store.path.parent.mkdir(parents=True)
     store.path.write_bytes(b"sealed")
     assert run(["crypt-unlock", str(tmp_path), "--email", EMAIL], PASSWORD) == 1
-    assert not any(call[0] == "unlock" for call in git.calls)
+    assert not any(call[0] == "unlock_timed" for call in git.calls)
 
 
 def test_a_repository_with_no_origin_is_refused_before_the_password(store, monkeypatch, capsys, tmp_path):
