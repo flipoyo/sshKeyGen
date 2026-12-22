@@ -38,7 +38,7 @@ graph LR
 | `~/.cgs/.ukey/` | the sealed files; `pixi run genkey where` shows them |
 | the forge | public keys only, never a private one |
 | `genkey local-memory-clean-up` | removes clipboard, trash, stray key files and history traces (card 06) |
-| your wallet | a copy of the sealed files, outside genkey (card 03) |
+| your wallet | one dated archive item per backup, outside genkey (card 03) |
 
 Why it is safe, and ssh and Git in depth: [docs/concepts.md](../docs/concepts.md),
 [docs/ssh-git-guide.md](../docs/ssh-git-guide.md). What the clean-up cannot do: [docs/clean-up.md](../docs/clean-up.md).

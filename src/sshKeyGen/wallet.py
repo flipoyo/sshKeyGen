@@ -1,4 +1,4 @@
-"""The wallet adapter (AdditionalSpecs 2.4, A3): keep one sealed archive in a password manager and read an attachment of any item.
+"""The wallet adapter (AdditionalSpecs 2.4, A3): keep each sealed archive as one item of a password manager and read an attachment of any item.
 
 Only Bitwarden's ``bw`` is supported. The sealed files are already encrypted; the wallet only keeps
 copies. No password, session value or file byte is put in an argument, a message or a log (S12).
@@ -6,9 +6,9 @@ copies. No password, session value or file byte is put in an argument, a message
 
 from __future__ import annotations
 
-import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,10 +19,11 @@ from typing import Any, Protocol, runtime_checkable
 from .cleanup.report import safe_text
 from .keygen import KeyGenError
 
-__all__ = ["ENTRY_NAME", "WALLETS", "BitwardenAdapter", "WalletAdapter", "WalletError", "get_adapter"]
+__all__ = ["ARCHIVE_SUFFIX", "WALLETS", "BitwardenAdapter", "WalletAdapter", "WalletError", "get_adapter"]
 
 WALLETS: tuple[str, ...] = ("bitwarden",)
-ENTRY_NAME: str = "genkey sealed files"
+ARCHIVE_SUFFIX: str = ".bck.ukey"  # a wallet item of genkey is titled <TS>-<label>.bck.ukey; its attachment <TS>-<uid>.bck.ukey
+_TITLE = re.compile(r"^\d{8}T\d{6}Z-.+" + re.escape(ARCHIVE_SUFFIX) + "$")
 
 
 class WalletError(KeyGenError):
@@ -31,15 +32,15 @@ class WalletError(KeyGenError):
 
 @runtime_checkable
 class WalletAdapter(Protocol):
-    """What a password manager must offer: one entry, attachments by name, and any item's attachment by stdout."""
+    """What a password manager must offer: one item per archive (a title, one attachment), and any item's attachment by stdout."""
 
     name: str
 
     def available(self) -> bool: ...
 
-    def push(self, name: str, data: bytes) -> None: ...
+    def push(self, title: str, attachment_name: str, data: bytes) -> None: ...
 
-    def pull(self, name: str) -> bytes: ...
+    def pull(self, title: str) -> bytes: ...
 
     def names(self) -> list[str]: ...
 
@@ -50,10 +51,6 @@ def _check_name(name: str) -> str:
     if not isinstance(name, str) or not name or any(bad in name for bad in ("/", "\\", "\0", "..")):
         raise WalletError(f"refusing the wallet name {name!r}")
     return name
-
-
-def _notes() -> str:
-    return f"sealed files of genkey, updated {datetime.date.today().isoformat()}"
 
 
 class BitwardenAdapter:
@@ -117,20 +114,19 @@ class BitwardenAdapter:
         except Exception:  # noqa: BLE001 - available never raises
             return False
 
-    def _find(self, create: bool) -> dict[str, Any] | None:
-        items = self._json("list", "items", "--search", ENTRY_NAME) or []
-        same = [i for i in items if isinstance(i, dict) and i.get("name") == ENTRY_NAME]
-        if len(same) > 1:
-            raise WalletError(f"several wallet entries are named {ENTRY_NAME}: keep one")
-        if same:
-            return same[0]
-        if not create:
+    def _items_titled(self, name: str) -> list[dict[str, Any]]:
+        """The items whose title is exactly ``name``."""
+        items = self._json("list", "items", "--search", name) or []
+        return [i for i in items if isinstance(i, dict) and i.get("name") == name]
+
+    @staticmethod
+    def _holds(item: dict[str, Any], name: str | None = None) -> dict[str, Any] | None:
+        """The attachment of ``item`` when it is the only one and (named ``name``, or, with no name, ends ``.bck.ukey``); else None."""
+        atts = [a for a in item.get("attachments") or [] if isinstance(a, dict) and a.get("fileName")]
+        if len(atts) != 1:
             return None
-        item = {"type": 2, "name": ENTRY_NAME, "notes": _notes(), "secureNote": {"type": 0}}
-        made = self._json("create", "item", stdin=self._encode(item))
-        if not isinstance(made, dict) or not made.get("id"):
-            raise WalletError("bw failed: the entry was not created")
-        return made
+        file_name = str(atts[0]["fileName"])
+        return atts[0] if (file_name == name if name is not None else file_name.endswith(ARCHIVE_SUFFIX)) else None
 
     def _temp(self) -> Path:
         """A fresh 0700 folder (mkdtemp); for a snap bw under ~/snap/bw/common, the only folder it sees."""
@@ -146,50 +142,54 @@ class BitwardenAdapter:
         return WalletError("bw wrote nothing: it exited without error but no file was made; "
                            "a snap bw only sees ~/snap/bw/common")
 
-    def push(self, name: str, data: bytes) -> None:
-        """Upload the attachment first, delete the old one(s) only after it is read back."""
-        _check_name(name)
-        entry = self._find(create=True)
-        assert entry is not None
-        item_id = str(entry["id"])
-        old = {str(a.get("id")) for a in entry.get("attachments") or [] if a.get("fileName") == name}
-        folder = self._temp()
-        try:
-            tmp = folder / name
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            self._bw("create", "attachment", "--file", str(tmp), "--itemid", item_id)
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
-        current = self._json("get", "item", item_id)
-        attachments = current.get("attachments") if isinstance(current, dict) else None
-        if not any(a.get("fileName") == name and str(a.get("id")) not in old for a in attachments or []):
-            raise self._nothing()
-        for att_id in sorted(old):
-            try:
-                self._bw("delete", "attachment", att_id, "--itemid", item_id)
-            except WalletError as exc:
-                raise WalletError(f"uploaded {name}, but the old copy was not removed: {exc}") from None
-        current = self._json("get", "item", item_id)  # again: the deletions changed its attachments
-        if isinstance(current, dict):
-            current["notes"] = _notes()
-            self._bw("edit", "item", item_id, stdin=self._encode(current))
+    def push(self, title: str, attachment_name: str, data: bytes) -> None:
+        """Make a new item titled ``title`` holding one attachment ``attachment_name``; never touch another item (A3).
 
-    def pull(self, name: str) -> bytes:
-        """The bytes of attachment ``name`` of the entry, through a 0600 file of a fresh 0700 folder."""
-        _check_name(name)
-        entry = self._find(create=False)
-        if entry is None:
-            raise WalletError(f"the wallet holds no {name}")
-        item_id = str(entry["id"])
-        att = next((a for a in entry.get("attachments") or [] if a.get("fileName") == name), None)
+        Refused when an item has that exact title. When the upload fails or does not read back, only the
+        item just made is deleted.
+        """
+        _check_name(title)
+        _check_name(attachment_name)
+        if self._items_titled(title):
+            raise WalletError(f"the wallet already holds {safe_text(title)}")
+        item = {"type": 2, "name": title, "notes": "", "secureNote": {"type": 0}}
+        made = self._json("create", "item", stdin=self._encode(item))
+        if not isinstance(made, dict) or not made.get("id"):
+            raise WalletError("bw failed: the item was not created")
+        item_id = str(made["id"])
+        try:
+            folder = self._temp()
+            try:
+                tmp = folder / attachment_name
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                self._bw("create", "attachment", "--file", str(tmp), "--itemid", item_id)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+            current = self._json("get", "item", item_id)
+            if not isinstance(current, dict) or self._holds(current, attachment_name) is None:
+                raise self._nothing()
+        except WalletError as failure:
+            try:
+                self._bw("delete", "item", item_id, "--permanent")
+            except WalletError as gone:
+                raise WalletError(f"{failure}; the new item {safe_text(title)} was not removed: {gone}") from None
+            raise
+
+    def pull(self, title: str) -> bytes:
+        """The bytes of the one ``.bck.ukey`` attachment of the item titled ``title``, through a 0600 file of a fresh 0700 folder."""
+        _check_name(title)
+        same = self._items_titled(title)
+        if len(same) > 1:
+            raise WalletError(f"several wallet items are named {safe_text(title)}: keep one")
+        att = self._holds(same[0]) if same else None
         if att is None:
-            raise WalletError(f"the wallet holds no {name}")
+            raise WalletError(f"the wallet holds no {safe_text(title)} with exactly one {ARCHIVE_SUFFIX} attachment")
         folder = self._temp()
         try:
             tmp = folder / "sealed"
-            self._bw("get", "attachment", str(att["id"]), "--itemid", item_id, "--output", str(tmp))
+            self._bw("get", "attachment", str(att["id"]), "--itemid", str(same[0]["id"]), "--output", str(tmp))
             if not tmp.is_file():
                 raise self._nothing()
             return tmp.read_bytes()
@@ -197,11 +197,10 @@ class BitwardenAdapter:
             shutil.rmtree(folder, ignore_errors=True)
 
     def names(self) -> list[str]:
-        """The attachment names of the entry, sorted; empty when the entry is absent."""
-        entry = self._find(create=False)
-        if entry is None:
-            return []
-        return sorted(str(a.get("fileName")) for a in entry.get("attachments") or [] if a.get("fileName"))
+        """The titles of the archive items (``<TS>-<label>.bck.ukey``, one attachment ending ``.bck.ukey``), sorted."""
+        items = self._json("list", "items", "--search", ARCHIVE_SUFFIX) or []
+        return sorted({str(i["name"]) for i in items if isinstance(i, dict) and isinstance(i.get("name"), str)
+                       and _TITLE.fullmatch(i["name"]) and self._holds(i) is not None})
 
     def read_attachment(self, item: str, name: str | None = None) -> bytearray:
         """The one attachment of any item, from ``bw``'s stdout into a bytearray: no file, no folder."""

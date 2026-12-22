@@ -3,6 +3,31 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.0.1
+
+Corrections made after the first real use of 2.0.0. The wallet layout of 2.0.0 (one entry
+`genkey sealed files` with one attachment per backup) is replaced; nothing needs converting, because
+2.0.0 shipped one day earlier. An item or attachment of 2.0.0 is read only with `--item`.
+
+- Names. The archive file you write, and its attachment in the wallet, are `<TS>-<uid>.bck.ukey` (TS
+  in UTC, `20261222T164500Z`; uid the hash of your main e-mail, the name `genkey where` shows): no
+  e-mail in any file name. In Bitwarden each backup is its own secure-note item, titled
+  `<TS>-<label>.bck.ukey` (label: `--pseudo`, by default your full e-mail, at most 229 characters; the
+  only place the e-mail is written) and holding that one attachment. The entry `genkey sealed files`
+  is no longer used or read. Nothing is replaced or deleted, and a failed push removes only the item it
+  just made.
+- `bck-up load` and `wallet pull` take the newest backup titled with your e-mail (or `--pseudo`);
+  `--at 20261222` or `--at 20261222T1645` picks a moment; `--item TITLE` (it replaces `--attachment`)
+  names one backup exactly, also an older item; `using <title>` says which was taken. Lists in a refusal
+  show at most 10 titles.
+- `bck-up create` says what it is doing: one line per `--email` (`main identity <email>: opens
+  <uid>.ukey`, `also identity ...`). When a file of the store is sealed under an e-mail you did not
+  give, one refusal names every such file with its change date, says why genkey cannot tell whose it
+  is, and shows the next command (`--email MAIN --email OTHER`). `--out` is checked before and after
+  the password.
+- `BitwardenAdapter.push` takes a title and an attachment name; `archive_name` takes the uid; new
+  `item_title`, `parse_item_title`, `compact_ts`, `select_archives`. AdditionalSpecs 2.4 holds the text.
+
 ## 2.0.0
 
 This release breaks the 1.4.0 wallet layout. What breaks: a wallet written by 1.4.0 (two loose

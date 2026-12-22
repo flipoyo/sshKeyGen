@@ -11,7 +11,6 @@ import pytest
 
 from sshKeyGen.keygen import KeyGenError
 from sshKeyGen.wallet import (
-    ENTRY_NAME,
     WALLETS,
     BitwardenAdapter,
     WalletAdapter,
@@ -79,6 +78,9 @@ class FakeBw:
             item_id = a[a.index("--itemid") + 1]
             self.items[item_id]["attachments"] = [x for x in self.items[item_id]["attachments"] if x["id"] != a[2]]
             self.blobs.pop((item_id, a[2]), None)
+        elif a[:2] == ["delete", "item"]:
+            assert "--permanent" in a
+            del self.items[a[2]]
         elif a[:2] == ["get", "item"]:
             out = json.dumps(self.items[a[2]]).encode()
         elif a[:2] == ["edit", "item"]:
@@ -170,76 +172,95 @@ def test_is_snap(which, real, expect):
 @pytest.mark.parametrize("name", ["a/b", "a\\b", "a\0b", "..", "x..y", ""])
 def test_bad_names_run_nothing(adapter, bw, name):
     with pytest.raises(WalletError, match="refusing the wallet name"):
-        adapter.push(name, b"x")
+        adapter.push(name, "att.bck.ukey", b"x")
     with pytest.raises(WalletError, match="refusing the wallet name"):
         adapter.pull(name)
     assert bw.calls == []
 
 
-def test_push_then_pull_names_and_notes(adapter, bw):
-    adapter.push("me.bck.ukey", b"sealed-bytes")
+def test_push_makes_one_titled_item_with_one_attachment(adapter, bw):
+    adapter.push("20261222T164500Z-me@x.org.bck.ukey", "20261222T164500Z-uid.bck.ukey", b"sealed-bytes")
     assert len(bw.items) == 1
-    entry = next(iter(bw.items.values()))
-    assert entry["name"] == ENTRY_NAME and entry["notes"].startswith("sealed files of genkey, updated ")
-    assert adapter.names() == ["me.bck.ukey"]
-    assert adapter.pull("me.bck.ukey") == b"sealed-bytes"
+    item = next(iter(bw.items.values()))
+    assert item["name"] == "20261222T164500Z-me@x.org.bck.ukey" and item["type"] == 2 and item["notes"] == ""
+    assert [x["fileName"] for x in item["attachments"]] == ["20261222T164500Z-uid.bck.ukey"]
+    assert adapter.names() == ["20261222T164500Z-me@x.org.bck.ukey"]
+    assert adapter.pull("20261222T164500Z-me@x.org.bck.ukey") == b"sealed-bytes"
 
 
-def test_names_empty_without_entry_and_sorted(adapter):
+def test_two_pushes_make_two_items_and_names_are_sorted(adapter, bw):
     assert adapter.names() == []
-    adapter.push("b.bck.ukey", b"1")
-    adapter.push("a.bck.ukey", b"2")
-    assert adapter.names() == ["a.bck.ukey", "b.bck.ukey"]
+    one, two = "20261201T000000Z-me@x.org.bck.ukey", "20261222T164500Z-me@x.org.bck.ukey"
+    adapter.push(two, "att.bck.ukey", b"1")
+    adapter.push(one, "att2.bck.ukey", b"2")
+    assert len(bw.items) == 2 and adapter.names() == [one, two]
+    assert adapter.pull(one) == b"2" and adapter.pull(two) == b"1"
 
 
-def test_push_twice_keeps_one_attachment_and_uploads_before_deleting(adapter, bw):
-    adapter.push("x.bck.ukey", b"old")
-    adapter.push("x.bck.ukey", b"new")
-    entry = next(iter(bw.items.values()))
-    assert len(bw.items) == 1 and len(entry["attachments"]) == 1
-    assert adapter.pull("x.bck.ukey") == b"new"
-    verbs = [tuple(c[0][2:4]) for c in bw.calls if c[0][2:4] in (["create", "attachment"], ["delete", "attachment"])]
-    assert verbs == [("create", "attachment"), ("create", "attachment"), ("delete", "attachment")]
+def test_names_lists_only_archive_items(adapter, bw):
+    good = "20261222T164500Z-me@x.org.bck.ukey"
+    adapter.push(good, "att.bck.ukey", b"1")
+    _item(bw, "note.txt", [("note.txt", b"x")])
+    _item(bw, "20261222T164500Z-c.bck.ukey", [("other", b"x")])  # no .bck.ukey attachment
+    _item(bw, "20261222T164500Z-d.bck.ukey", [("d.bck.ukey", b"x"), ("e.bck.ukey", b"y")])  # two attachments
+    _item(bw, "genkey sealed file", [("any.bck.ukey", b"x")])  # an older title is not listed ...
+    assert adapter.names() == [good]
+    assert adapter.pull("genkey sealed file") == b"x"  # ... but pull reads it by its exact title
 
 
-def test_failed_upload_keeps_the_old_attachment(adapter, bw):
-    adapter.push("x.bck.ukey", b"old")
+def test_a_duplicate_title_is_refused_and_nothing_is_touched(adapter, bw):
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"old")
+    before = json.dumps(bw.items, sort_keys=True)
+    bw.calls.clear()
+    with pytest.raises(WalletError, match="the wallet already holds x.bck.ukey"):
+        adapter.push("x.bck.ukey", "att.bck.ukey", b"new")
+    assert json.dumps(bw.items, sort_keys=True) == before
+    assert not any(c[0][2:4] in (["create", "item"], ["create", "attachment"], ["delete", "item"]) for c in bw.calls)
+    assert adapter.pull("x.bck.ukey") == b"old"
+
+
+def test_failed_upload_removes_only_the_new_item(adapter, bw):
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"old")
     bw.fail_on = ("create", "attachment")
     with pytest.raises(WalletError, match="bw failed: boom: line one"):
-        adapter.push("x.bck.ukey", b"new")
+        adapter.push("y.bck.ukey", "att.bck.ukey", b"new")
     bw.fail_on = None
+    assert [i["name"] for i in bw.items.values()] == ["x.bck.ukey"]
+    deleted = [c[0][4] for c in bw.calls if c[0][2:4] == ["delete", "item"]]
+    assert deleted == ["id3"]  # the item just made, never the old one
     assert adapter.pull("x.bck.ukey") == b"old"
-    assert not any(c[0][2:4] == ["delete", "attachment"] for c in bw.calls)
 
 
-def test_upload_that_is_not_listed_keeps_the_old_one_and_says_nothing_was_written(adapter, bw, home):
-    adapter.push("x.bck.ukey", b"old")
+def test_upload_that_is_not_listed_removes_the_new_item_and_says_nothing_was_written(adapter, bw, home):
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"old")
     bw.visible = home / "elsewhere"  # bw exits 0 and stores nothing
     with pytest.raises(WalletError) as exc:
-        adapter.push("x.bck.ukey", b"new")
+        adapter.push("y.bck.ukey", "att.bck.ukey", b"new")
     assert str(exc.value) == NOTHING
     bw.visible = None
-    assert adapter.pull("x.bck.ukey") == b"old"
+    assert [i["name"] for i in bw.items.values()] == ["x.bck.ukey"]
 
 
-def test_failed_delete_after_good_upload(adapter, bw):
-    adapter.push("x.bck.ukey", b"old")
-    bw.fail_on = ("delete", "attachment")
+def test_failed_removal_of_the_new_item_is_reported(adapter, bw):
+    bw.fail_on = ("delete", "item")
+    bw.visible = Path("/nowhere")
     with pytest.raises(WalletError) as exc:
-        adapter.push("x.bck.ukey", b"new")
-    assert str(exc.value) == "uploaded x.bck.ukey, but the old copy was not removed: bw failed: boom: line one"
+        adapter.push("x.bck.ukey", "att.bck.ukey", b"1")
+    assert str(exc.value).startswith(NOTHING + "; the new item x.bck.ukey was not removed: bw failed: boom: line one")
     assert "item data" not in str(exc.value) and "line two" not in str(exc.value)
 
 
-def test_several_entries(adapter, bw):
+def test_several_items_of_one_title(adapter, bw):
     for i in ("a", "b"):
-        bw.items[i] = {"id": i, "name": ENTRY_NAME, "attachments": []}
-    with pytest.raises(WalletError, match="several wallet entries are named genkey sealed files: keep one"):
-        adapter.push("x.bck.ukey", b"1")
+        _item(bw, "x.bck.ukey", [("x.bck.ukey", b"1")], item_id=i)
+    with pytest.raises(WalletError, match="several wallet items are named x.bck.ukey: keep one"):
+        adapter.pull("x.bck.ukey")
+    with pytest.raises(WalletError, match="the wallet already holds x.bck.ukey"):
+        adapter.push("x.bck.ukey", "att.bck.ukey", b"1")
 
 
 def test_no_secret_in_argv_env_or_item(adapter, bw):
-    adapter.push("x.bck.ukey", b"payload-bytes-0123456789")
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"payload-bytes-0123456789")
     adapter.pull("x.bck.ukey")
     for args, env in bw.calls:
         text = " ".join(args)
@@ -257,7 +278,7 @@ def test_environment_is_inherited_when_none(bw):
 def test_bw_failure_message_is_one_safe_line(adapter, bw):
     bw.fail_on = ("list",)
     with pytest.raises(WalletError) as exc:
-        adapter.push("x.bck.ukey", b"1")
+        adapter.push("x.bck.ukey", "att.bck.ukey", b"1")
     assert str(exc.value) == "bw failed: boom: line one"
     long = BitwardenAdapter(runner=lambda *a, **k: SimpleNamespace(returncode=1, stdout=b"", stderr=("e" * 500).encode()),
                             which=lambda n: "/bw")
@@ -272,10 +293,10 @@ def test_bw_failure_message_is_one_safe_line(adapter, bw):
 
 
 def test_no_temp_folder_left_whatever_happens(adapter, bw, home):
-    adapter.push("x.bck.ukey", b"data")
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"data")
     bw.fail_on = ("create", "attachment")
     with pytest.raises(WalletError):
-        adapter.push("y.bck.ukey", b"data")
+        adapter.push("y.bck.ukey", "att.bck.ukey", b"data")
     bw.fail_on = ("get", "attachment")
     with pytest.raises(WalletError):
         adapter.pull("x.bck.ukey")
@@ -288,13 +309,13 @@ def test_no_temp_folder_left_whatever_happens(adapter, bw, home):
 def test_pull_absent(adapter):
     with pytest.raises(WalletError, match="the wallet holds no x.bck.ukey"):
         adapter.pull("x.bck.ukey")
-    adapter.push("y.bck.ukey", b"1")
+    adapter.push("y.bck.ukey", "att.bck.ukey", b"1")
     with pytest.raises(WalletError, match="the wallet holds no x.bck.ukey"):
         adapter.pull("x.bck.ukey")
 
 
 def test_pull_with_no_file_made_says_bw_wrote_nothing(adapter, bw, home):
-    adapter.push("x.bck.ukey", b"data")
+    adapter.push("x.bck.ukey", "att.bck.ukey", b"data")
     bw.visible = home / "elsewhere"
     with pytest.raises(WalletError) as exc:
         adapter.pull("x.bck.ukey")
@@ -308,7 +329,7 @@ def test_snap_push_pull_use_the_snap_common_folder(snap, home):
     ad, fake = snap
     common = home / "snap" / "bw" / "common"
     before = _tree(home)
-    ad.push("x.bck.ukey", b"snap-data")
+    ad.push("x.bck.ukey", "att.bck.ukey", b"snap-data")
     assert ad.pull("x.bck.ukey") == b"snap-data"
     assert fake.tmp_dirs and all(common in d.parents and d.name.startswith("genkey-wallet-") for d in fake.tmp_dirs)
     assert all(not d.exists() for d in fake.tmp_dirs)
@@ -321,7 +342,7 @@ def test_snap_without_common_folder(home):
     fake = FakeBw()
     ad = BitwardenAdapter(runner=fake, which=lambda n: "/snap/bin/bw", resolve=lambda p: "/snap/bw/1/bw", home=home)
     with pytest.raises(WalletError, match=r"the snap bw has no ~/snap/bw/common folder: run bw once, then try again"):
-        ad.push("x.bck.ukey", b"1")
+        ad.push("x.bck.ukey", "att.bck.ukey", b"1")
     with pytest.raises(WalletError, match=r"no ~/snap/bw/common folder"):
         ad._temp()
 
@@ -331,7 +352,7 @@ def test_plain_bw_in_a_snap_blind_place_would_write_nothing(snap, home):
     _ad, fake = snap
     plain = BitwardenAdapter(runner=fake, which=lambda n: "/usr/bin/bw", resolve=lambda p: p, home=home)
     with pytest.raises(WalletError) as exc:
-        plain.push("x.bck.ukey", b"1")
+        plain.push("x.bck.ukey", "att.bck.ukey", b"1")
     assert str(exc.value) == NOTHING
 
 

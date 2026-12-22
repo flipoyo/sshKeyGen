@@ -17,9 +17,11 @@ from .test_cli_secrets import (
     EMAIL,
     EMAIL2,
     LOCKED,
+    NAME,
     NO_OPEN,
     OTHER,
     PASSWORD,
+    TS,
     clear_store,
     make_store,
     run,
@@ -31,7 +33,7 @@ archive = base.archive
 
 
 def test_push_is_bck_up_create_to_wallet(adapter, capsys):
-    make_store(crypt=True)
+    kg = make_store(crypt=True)
     code, out_push, err = run(capsys, ["wallet", "push", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")
     pushed = dict(adapter.items)
@@ -40,7 +42,7 @@ def test_push_is_bck_up_create_to_wallet(adapter, capsys):
     assert code == 0
     assert adapter.items.keys() == pushed.keys()
     assert out_push.splitlines()[:2] == out_create.splitlines()[:2]  # the same packed lines
-    assert out_push.splitlines()[-1] == 'wallet: bitwarden, entry "genkey sealed files", attachment me.bck.ukey'
+    assert out_push.splitlines()[-1] == f"wallet: bitwarden, item {NAME}, attachment {base.file_of(kg)}"
 
 
 def test_push_asks_the_master_password_and_a_wrong_one_makes_nothing(adapter, capsys):
@@ -53,7 +55,7 @@ def test_push_two_identities_and_a_pseudo(adapter, archive, capsys):
     make_store()
     make_store(email=EMAIL2, password=OTHER)
     code, _out, _ = run(capsys, ["wallet", "push", "--email", EMAIL, "--email", EMAIL2, "--pseudo", "pair"], PASSWORD, OTHER)
-    assert code == 0 and "pair.bck.ukey" in adapter.items
+    assert code == 0 and f"{TS}-pair.bck.ukey" in adapter.items
     assert archive.packs == [(EMAIL, "pair", [EMAIL2])]
 
 
@@ -75,8 +77,9 @@ def test_pull_is_bck_up_load_from_wallet(adapter, capsys, tmp_path):
     clear_store(tmp_path)
     code, out, err = run(capsys, ["wallet", "pull", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")
-    assert out.splitlines()[:2] == [f"unpacked {n} (written)" for n in sorted(original)]
-    assert out.splitlines()[2] == "made 2026-12-22T10:00:00Z, pseudo me"
+    assert out.splitlines()[0] == f"using {NAME}"
+    assert out.splitlines()[1:3] == [f"unpacked {n} (written)" for n in sorted(original)]
+    assert out.splitlines()[3] == f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}"
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
 
 
@@ -88,14 +91,14 @@ def test_pull_force_keeps_the_old_file_as_bak(adapter, capsys):
     assert code == 1 and "run again with --force" in err
     code, out, _ = run(capsys, ["wallet", "pull", "--email", EMAIL, "--force"], PASSWORD)
     name = kg.universal_path().name
-    assert code == 0 and out.splitlines()[0] == f"unpacked {name} (replaced; the old one is {name}.bak)"
+    assert code == 0 and out.splitlines()[1] == f"unpacked {name} (replaced; the old one is {name}.bak)"
 
 
 def test_pull_with_a_pseudo_names_the_attachment(adapter, capsys):
     make_store()
-    adapter.items["p.bck.ukey"] = b"STUB{}"
+    adapter.items[f"{TS}-p.bck.ukey"] = b"STUB{}"
     code, _, _err = run(capsys, ["wallet", "pull", "--email", EMAIL, "--pseudo", "p"], PASSWORD)
-    assert code == 1 and "pull p.bck.ukey" in adapter.calls
+    assert code == 1 and f"pull {TS}-p.bck.ukey" in adapter.calls
 
 
 @pytest.mark.parametrize("action", ["push", "pull"])

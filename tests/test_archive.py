@@ -17,7 +17,11 @@ from sshKeyGen.archive import (
     archive_name,
     check_pseudo,
     default_pseudo,
+    item_title,
     pack_store,
+    parse_archive_name,
+    parse_item_title,
+    select_archives,
     unpack_store,
 )
 from sshKeyGen.keygen import BACKUP_INFO
@@ -87,29 +91,63 @@ def seal(kg, tar_bytes):
 
 def test_suffix_and_names():
     assert ARCHIVE_SUFFIX == ".bck.ukey"
-    assert archive_name("nico") == "nico.bck.ukey"
+    uid = "ab" * 32
+    assert archive_name(uid, "2026-12-22T16:45:00Z") == f"20261222T164500Z-{uid}.bck.ukey"
+    assert archive_name(uid, datetime(2026, 12, 22, 16, 45, 0, tzinfo=UTC)) == f"20261222T164500Z-{uid}.bck.ukey"
+    assert item_title("me@x.org", "2026-01-02T03:04:05Z") == "20260102T030405Z-me@x.org.bck.ukey"
+    assert item_title("nico", datetime(2026, 12, 22, 16, 45, 0, tzinfo=UTC)) == "20261222T164500Z-nico.bck.ukey"
+    with pytest.raises(ArchiveError):
+        archive_name("me@x.org", "2026-12-22T16:45:00Z")  # an e-mail is never a file name
     assert check_pseudo("a.b-c_9") == "a.b-c_9"
 
 
-@pytest.mark.parametrize("bad", ["", ".x", "-x", "a/b", "a b", "x" * 65, "é", "a\n", "../x"])
+def test_a_name_with_at_and_plus_passes():
+    assert check_pseudo("me+tag@x.org") == "me+tag@x.org"
+    assert check_pseudo("x" * 229) and check_pseudo("a@b")
+
+
+@pytest.mark.parametrize("bad", ["", ".x", "-x", "a/b", "a b", "x" * 230, "é", "a\n", "../x"])
 def test_bad_pseudo(bad):
-    with pytest.raises(ArchiveError, match="refusing the pseudo .*: use 1 to 64 letters, digits, dot, dash or underscore"):
+    with pytest.raises(ArchiveError, match="refusing the pseudo .*: use 1 to 229 letters, digits, dot, dash, underscore, @ or"):
         check_pseudo(bad)
     with pytest.raises(ArchiveError):
-        archive_name(bad)
+        item_title(bad, "2026-12-22T16:45:00Z")
 
 
-def test_pseudo_of_64_is_good():
-    assert check_pseudo("x" * 64)
+def test_archive_name_refuses_a_bad_date():
+    with pytest.raises(ArchiveError):
+        item_title("me", "yesterday")
 
 
 @pytest.mark.parametrize("email, want", [
-    ("nico@x.org", "nico"), ("a+b c@x", "a_b_c"), ("@x.org", "genkey"), ("", "genkey"),
-    (".-.me@x", "me"), ("é@x", "_"), ("x" * 80 + "@y", "x" * 64), ("-.-@x", "genkey"),
+    ("nico@x.org", "nico@x.org"), ("a+b c@x", "a+b_c@x"), ("@x.org", "@x.org"), ("", "genkey"),
+    (".-.me@x", "me@x"), ("é@x", "_@x"), ("x" * 300, "x" * 229), ("-.-", "genkey"),
 ])
 def test_default_pseudo(email, want):
     assert default_pseudo(email) == want
     check_pseudo(default_pseudo(email))
+
+
+def test_parse_item_title():
+    assert parse_item_title("20261222T164500Z-me@x.org.bck.ukey") == ("20261222T164500Z", "me@x.org")
+    for other in ("me.bck.ukey", "20261222T164500Z-me.txt", "2026-me.bck.ukey", "20261222T164500Z-.bck.ukey"):
+        assert parse_item_title(other) is None
+
+
+def test_parse_archive_name():
+    uid = "0f" * 32
+    assert parse_archive_name(f"20261222T164500Z-{uid}.bck.ukey") == ("20261222T164500Z", uid)
+    for other in ("20261222T164500Z-me@x.org.bck.ukey", f"{uid}.bck.ukey", f"20261222T164500Z-{uid}.txt"):
+        assert parse_archive_name(other) is None
+
+
+def test_select_archives_newest_first_and_at():
+    names = ["20261201T000000Z-me.bck.ukey", "20261222T164500Z-me.bck.ukey", "20261222T100000Z-me.bck.ukey",
+             "20261230T000000Z-other.bck.ukey", "me.bck.ukey", "junk"]
+    assert select_archives(names, "me") == ["20261222T164500Z-me.bck.ukey", "20261222T100000Z-me.bck.ukey",
+                                            "20261201T000000Z-me.bck.ukey"]
+    assert select_archives(names, "me", "20261222T10") == ["20261222T100000Z-me.bck.ukey"]
+    assert select_archives(names, "none") == [] and select_archives(names, "me", "2027") == []
 
 
 # --- pack ----------------------------------------------------------------------------------------
@@ -178,7 +216,10 @@ def test_d4_other_identity_needs_its_email(filled, other, store):
     name = min(p.name for p in store.iterdir() if p.name.startswith(other.uid))
     with pytest.raises(ArchiveError) as caught:
         pack_store(filled, store, pseudo="me")
-    assert str(caught.value) == f"{name} is sealed under another identity that no --email opens: nothing made; give that --email too"
+    text = str(caught.value)
+    assert text.startswith("nothing made: 2 sealed file(s) of the store are sealed under an identity that none of the --email you gave opens:")
+    assert f"  {name}  (changed " in text
+    assert "genkey list --file --email OTHER" in text and "nothing was sent to the wallet" in text
     sealed, names = pack_store(filled, store, pseudo="me", others=[other])
     assert len(names) == 4
     assert {n for n in names if n.startswith(other.uid)} == {f"{other.uid}.ukey", f"{other.uid}.crypt.ukey"}
@@ -193,13 +234,13 @@ def test_d4_a_given_email_that_does_not_open_the_file_is_not_enough(filled, stor
     wrong = KeyGen(OTHER_LOGIN, OTHER_PASSWORD + " typo")  # same login, wrong password: another uid
     stranger.universal_add(SshKey("two", "r", "k2"))
     assert other_uid_file.exists()
-    with pytest.raises(ArchiveError, match="sealed under another identity that no --email opens"):
+    with pytest.raises(ArchiveError, match="sealed under an identity that none of the --email you gave opens"):
         pack_store(filled, store, pseudo="me", others=[wrong])
 
 
 def test_d4_a_file_of_a_uid_that_opens_with_nobody_is_refused(filled, store):
     (store / "deadbeef.ukey").write_bytes(b"\0" * 8192)
-    with pytest.raises(ArchiveError, match="deadbeef.ukey is sealed under another identity"):
+    with pytest.raises(ArchiveError, match=r"1 sealed file\(s\) of the store.*\n  deadbeef.ukey  \(changed "):
         pack_store(filled, store, pseudo="me")
 
 

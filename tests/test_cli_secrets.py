@@ -14,11 +14,13 @@ import os
 import sys
 import types
 import warnings
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from sshKeyGen import KeyGen, KeyGenError, cli, wallet
+from sshKeyGen import KeyGen, cli, wallet
+from sshKeyGen import archive as real_archive
 
 PASSWORD = "correct horse battery staple 42"
 OTHER = "another long master password 7"
@@ -29,33 +31,38 @@ LOCKED = "Bitwarden is locked: run bw unlock, then export the BW_SESSION line it
 NO_OPEN = "no UniversalKey opens with this e-mail and master password: nothing made"
 
 
-class ArchiveError(KeyGenError):
-    pass
+ArchiveError = real_archive.ArchiveError
+TS = "20261222T164500Z"  # the fixed clock of the tests
+NAME = f"{TS}-{EMAIL}.bck.ukey"  # the wallet item title of EMAIL made at TS
+
+
+def file_of(kg) -> str:
+    """The archive file (and wallet attachment) name: no e-mail, the uid of the main identity."""
+    return f"{TS}-{kg.uid}.bck.ukey"
 
 
 class FakeArchive(types.ModuleType):
     """A stand-in for sshKeyGen.archive: the 'seal' is a JSON text led by the main e-mail."""
 
     ARCHIVE_SUFFIX = ".bck.ukey"
-    ArchiveError = ArchiveError
+    ArchiveError = real_archive.ArchiveError
 
     def __init__(self):
         super().__init__("sshKeyGen.archive")
         self.packs: list[tuple] = []
+        self.made = "2026-12-22T16:45:00Z"
 
-    def check_pseudo(self, pseudo):
-        if not pseudo or "/" in pseudo or pseudo.startswith((".", "-")):
-            raise ArchiveError(f"refusing the pseudo {pseudo!r}: use 1 to 64 letters, digits, dot, dash or underscore")
-        return pseudo
+    check_pseudo = staticmethod(real_archive.check_pseudo)  # the names are the real module's
+    default_pseudo = staticmethod(real_archive.default_pseudo)
+    archive_name = staticmethod(real_archive.archive_name)
+    item_title = staticmethod(real_archive.item_title)
+    parse_archive_name = staticmethod(real_archive.parse_archive_name)
+    parse_item_title = staticmethod(real_archive.parse_item_title)
+    select_archives = staticmethod(real_archive.select_archives)
 
-    def default_pseudo(self, email):
-        return email.split("@")[0]
-
-    def archive_name(self, pseudo):
-        return self.check_pseudo(pseudo) + self.ARCHIVE_SUFFIX
-
-    def pack_store(self, kg, directory=None, *, pseudo, others=()):
+    def pack_store(self, kg, directory=None, *, pseudo, others=(), now=None):
         self.packs.append((kg.login, pseudo, [o.login for o in others]))
+        self.made = now().strftime("%Y-%m-%dT%H:%M:%SZ")
         files = sorted((f for f in KeyGen.store_files(directory) if f.kind != "bak"), key=lambda f: f.path.name)
         if not files:
             raise ArchiveError("no sealed file to pack: nothing made. Make the first with: genkey create --email EMAIL --universal")
@@ -73,7 +80,7 @@ class FakeArchive(types.ModuleType):
 
     def archive_info(self, kg, sealed):
         data = self._read(kg, sealed)
-        return types.SimpleNamespace(pseudo=data["pseudo"], made="2026-12-22T10:00:00Z", files=tuple(sorted(data["files"])))
+        return types.SimpleNamespace(pseudo=data["pseudo"], made=self.made, files=tuple(sorted(data["files"])))
 
     def unpack_store(self, kg, sealed, directory=None, *, force=False):
         data = self._read(kg, sealed)
@@ -109,9 +116,9 @@ class FakeAdapter:
         self.calls.append("available")
         return self.unlocked
 
-    def push(self, name, data):
-        self.calls.append(f"push {name}")
-        self.items[name] = data
+    def push(self, title, attachment_name, data):
+        self.calls.append(f"push {title} {attachment_name}")
+        self.items[title] = data
 
     def pull(self, name):
         self.calls.append(f"pull {name}")
@@ -121,7 +128,7 @@ class FakeAdapter:
 
     def names(self):
         self.calls.append("names")
-        return sorted(self.items)
+        return sorted(n for n in self.items if real_archive.parse_item_title(n))  # as the real adapter does
 
     def read_attachment(self, item, name=None):  # not used by W1
         raise AssertionError
@@ -130,6 +137,7 @@ class FakeAdapter:
 @pytest.fixture
 def archive(monkeypatch):
     fake = FakeArchive()
+    monkeypatch.setattr(cli, "_utc_now", lambda: datetime(2026, 12, 22, 16, 45, 0, 123, tzinfo=UTC))
     monkeypatch.setitem(sys.modules, "sshKeyGen.archive", fake)
     return fake
 
@@ -201,32 +209,40 @@ def test_create_out_prints_the_four_kinds_of_line_and_writes_0600(archive, capsy
     assert (code, err) == (0, "")
     names = sorted([kg.universal_path().name, kg.crypt_path().name])
     data = out_file.read_bytes()
-    assert out.splitlines() == [*(f"packed {n}" for n in names),
-                                f"archive: me.bck.ukey, 2 file(s), sha256 {hashlib.sha256(data).hexdigest()}",
+    assert out.splitlines() == [f"main identity {EMAIL}: opens {kg.universal_path().name}",
+                                *(f"packed {n}" for n in names),
+                                f"archive: {file_of(kg)}, 2 file(s), sha256 {hashlib.sha256(data).hexdigest()}",
                                 f"written to {out_file}"]
     assert out_file.stat().st_mode & 0o777 == 0o600
     assert not list(out_file.parent.glob(".*.tmp"))
 
 
 def test_create_default_is_the_current_folder_and_never_over_a_file(archive, capsys, tmp_path, monkeypatch):
-    make_store()
+    nico = file_of(make_store())
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.chdir(work)
     code, out, _ = run(capsys, ["bck-up", "create", "--email", EMAIL, "--pseudo", "nico"], PASSWORD)
-    assert code == 0 and (work / "nico.bck.ukey").is_file() and f"written to {work / 'nico.bck.ukey'}" in out
-    before = (work / "nico.bck.ukey").read_bytes()
+    assert code == 0 and (work / nico).is_file() and f"written to {work / nico}" in out
+    before = (work / nico).read_bytes()
     code, out, err = run(capsys, ["bck-up", "create", "--email", EMAIL, "--pseudo", "nico"], PASSWORD)
-    assert (code, out) == (1, "") and err.strip() == "genkey: nico.bck.ukey already exists: choose another --out"
-    assert (work / "nico.bck.ukey").read_bytes() == before
+    assert (code, out) == (1, "") and err.strip() == f"genkey: {nico} already exists: choose another --out"
+    assert (work / nico).read_bytes() == before
 
 
-def test_create_out_a_folder_gets_the_pseudo_name(archive, capsys, tmp_path):
-    make_store()
+def test_create_default_label_is_the_whole_first_email(archive, capsys, tmp_path, monkeypatch):
+    kg = make_store()
+    monkeypatch.chdir(tmp_path)
+    code, _out, _ = run(capsys, ["bck-up", "create", "--email", EMAIL], PASSWORD)
+    assert code == 0 and (tmp_path / file_of(kg)).is_file() and not list(tmp_path.glob("*@*")) and archive.made == "2026-12-22T16:45:00Z"
+
+
+def test_create_out_a_folder_gets_the_generated_name(archive, capsys, tmp_path):
+    kg = make_store()
     folder = tmp_path / "dest"
     folder.mkdir()
     code, _out, _ = run(capsys, ["bck-up", "create", "--email", EMAIL, "--out", str(folder)], PASSWORD)
-    assert code == 0 and (folder / "me.bck.ukey").is_file()
+    assert code == 0 and (folder / file_of(kg)).is_file()
 
 
 @pytest.mark.parametrize("where, text", [
@@ -268,14 +284,15 @@ def test_create_wrong_password_stops_before_any_file_or_wallet_call(archive, ada
     assert code == 1 and err.strip() == f"genkey: {NO_OPEN}" and adapter.calls == []
 
 
-def test_create_to_wallet_pushes_and_names_the_attachment(adapter, capsys):
-    make_store()
+def test_create_to_wallet_pushes_the_titled_item_with_the_uid_attachment(adapter, capsys):
+    kg = make_store()
     code, out, err = run(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)
     assert (code, err) == (0, "")
-    assert adapter.calls == ["available", "push me.bck.ukey"]
-    assert out.splitlines()[-1] == f'wallet: bitwarden, entry "{wallet.ENTRY_NAME}", attachment me.bck.ukey'
+    assert adapter.calls == ["available", f"push {NAME} {file_of(kg)}"]
+    assert out.splitlines()[-1] == f"wallet: bitwarden, item {NAME}, attachment {file_of(kg)}"
+    assert EMAIL not in out.splitlines()[-2]  # the archive line names the uid, never the e-mail
     assert not any(line.startswith("written to") for line in out.splitlines())
-    sha = hashlib.sha256(adapter.items["me.bck.ukey"]).hexdigest()
+    sha = hashlib.sha256(adapter.items[NAME]).hexdigest()
     assert f"sha256 {sha}" in out
 
 
@@ -296,7 +313,7 @@ def test_create_two_identities_by_position(archive, capsys, tmp_path):
     out_file = tmp_path / "both.bck.ukey"
     code, _out, err = run(capsys, ["bck-up", "create", "--email", EMAIL, "--email", EMAIL2, "--out", str(out_file)], PASSWORD, OTHER)
     assert (code, err) == (0, "") and out_file.is_file()
-    assert archive.packs == [(EMAIL, "me", [EMAIL2])]
+    assert archive.packs == [(EMAIL, EMAIL, [EMAIL2])]
 
 
 def test_create_second_identity_wrong_is_refused_before_anything_is_made(archive, adapter, capsys, tmp_path):
@@ -329,6 +346,10 @@ def test_create_prompts_once_per_email_in_order(archive, capsys, tmp_path, monke
     ["bck-up", "load", "--email", EMAIL, "a.bck.ukey", "--from-wallet"],
     ["bck-up", "load", "a.bck.ukey"],
     ["bck-up", "load", "--email", EMAIL, "a.bck.ukey", "--pseudo", "p"],
+    ["bck-up", "load", "--email", EMAIL, "a.bck.ukey", "--at", "2026"],
+    ["bck-up", "load", "--email", EMAIL, "a.bck.ukey", "--item", "b.bck.ukey"],
+    ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--item", "b.bck.ukey", "--at", "2026"],
+    ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--at", "yesterday"],
     ["bck-up", "load", "--email", EMAIL, "--from-wallet", "other"],
     ["wallet"], ["wallet", "sync"], ["wallet", "push"], ["wallet", "pull"],
     ["wallet", "push", "--email", EMAIL, "--wallet", "other"],
@@ -354,7 +375,7 @@ def test_load_path_round_trip_into_a_clean_home(archive, capsys, tmp_path):
     lines = out.splitlines()
     names = sorted(original)
     assert lines[:2] == [f"unpacked {n} (written)" for n in names]
-    assert lines[2] == "made 2026-12-22T10:00:00Z, pseudo me"
+    assert lines[2] == f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}"
     assert lines[3].startswith("store: ") and "UniversalKeys: 1" in out  # the output of genkey where
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
     assert kg.universal_path().stat().st_mode & 0o777 == 0o600
@@ -389,25 +410,67 @@ def test_load_wrong_password_or_missing_file_writes_nothing(archive, capsys, tmp
     assert (code, out) == (1, "") and err.strip() == f"genkey: cannot read {tmp_path / 'none.bck.ukey'}"
 
 
-def test_load_from_wallet_the_only_archive_needs_no_pseudo(adapter, capsys, tmp_path):
+def test_load_from_wallet_the_only_archive_needs_no_argument(adapter, capsys, tmp_path):
     make_store()
     run(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)
     clear_store(tmp_path)
     adapter.calls.clear()
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
-    assert (code, err) == (0, "") and out.splitlines()[0].startswith("unpacked ")
-    assert adapter.calls == ["available", "names", "pull me.bck.ukey"]
+    assert (code, err) == (0, "") and out.splitlines()[0] == f"using {NAME}" and out.splitlines()[1].startswith("unpacked ")
+    assert adapter.calls == ["available", "names", f"pull {NAME}"]
 
 
-def test_load_from_wallet_none_several_and_a_pseudo(adapter, capsys):
+def test_two_pushes_at_different_moments_leave_two_items(adapter, archive, capsys, monkeypatch):
+    make_store()
+    run(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)
+    monkeypatch.setattr(cli, "_utc_now", lambda: datetime(2026, 12, 23, 8, 0, 0, tzinfo=UTC))
+    run(capsys, ["bck-up", "create", "--email", EMAIL, "--to-wallet"], PASSWORD)
+    assert sorted(adapter.items) == [NAME, f"20261223T080000Z-{EMAIL}.bck.ukey"]
+
+
+def test_load_without_a_name_takes_the_newest_and_at_picks_an_older_one(adapter, capsys):
+    make_store()
+    old, new = f"20261201T090000Z-{EMAIL}.bck.ukey", f"20261223T080000Z-{EMAIL}.bck.ukey"
+    other = f"20261230T000000Z-{EMAIL2}.bck.ukey"
+    adapter.items.update({old: b"x", NAME: b"y", new: b"z", other: b"w", "other.txt": b"q"})
+    code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
+    assert code == 1 and out == f"using {new}\n" and f"pull {new}" in adapter.calls
+    code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--at", "20261201"], PASSWORD)
+    assert out == f"using {old}\n" and f"pull {old}" in adapter.calls
+    code, out, _ = run(capsys, ["bck-up", "load", "--email", EMAIL2, "--from-wallet", "--pseudo", EMAIL], PASSWORD)
+    assert out == f"using {new}\n"
+
+
+def test_load_by_item_reads_an_older_title(adapter, capsys):
+    make_store()
+    adapter.items["genkey sealed file"] = b"x"
+    code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--item", "genkey sealed file"], PASSWORD)
+    assert code == 1 and out == "using genkey sealed file\n" and "pull genkey sealed file" in adapter.calls
+    code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)  # an older title is not listed
+    assert (code, out) == (1, "") and err.strip() == "genkey: the wallet holds no archive"
+
+
+def test_the_refusal_lists_at_most_ten_names(adapter, capsys):
+    make_store()
+    for day in range(1, 13):
+        adapter.items[f"202612{day:02d}T000000Z-{EMAIL2}.bck.ukey"] = b"x"
+    code, _out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
+    assert code == 1 and err.count(".bck.ukey") == 10 and err.strip().endswith("... and 2 more")
+    assert err.index("20261212T") < err.index("20261203T") and "20261201T" not in err
+
+
+def test_load_from_wallet_none_wrong_label_and_no_such_moment(adapter, capsys):
     make_store()
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
     assert (code, out) == (1, "") and err.strip() == "genkey: the wallet holds no archive"
-    adapter.items.update({"a.bck.ukey": b"x", "b.bck.ukey": b"y", "other.txt": b"z"})
+    adapter.items.update({f"{TS}-{EMAIL2}.bck.ukey": b"x", f"20261201T000000Z-{EMAIL2}.bck.ukey": b"y", "other.txt": b"z"})
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet"], PASSWORD)
-    assert err.strip() == "genkey: the wallet holds several archives (a.bck.ukey, b.bck.ukey): choose one with --pseudo"
-    code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--pseudo", "b"], PASSWORD)
-    assert code == 1 and "does not open" in err and "pull b.bck.ukey" in adapter.calls  # b.bck.ukey was asked for
+    assert (code, out) == (1, "")
+    assert err.strip() == (f"genkey: the wallet holds no archive of {EMAIL}; it holds: "
+                           f"{TS}-{EMAIL2}.bck.ukey, 20261201T000000Z-{EMAIL2}.bck.ukey")
+    code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, "--from-wallet", "--pseudo", EMAIL2, "--at", "2030"], PASSWORD)
+    assert (code, out) == (1, "") and f"no archive of {EMAIL2} at 2030; it holds those made at: {TS}, 20261201T000000Z" in err
+    assert not any(call.startswith("pull") for call in adapter.calls)
 
 
 def test_load_from_wallet_tool_refusals_come_after_the_password(adapter, capsys):
@@ -431,9 +494,9 @@ def test_no_password_in_argv_output_or_error(adapter, capsys, tmp_path):
 
 def test_every_new_command_documents_its_options(capsys):
     for words, options in ((["bck-up", "create"], ["--email", "--password-fd", "--pseudo", "--out", "--to-wallet"]),
-                           (["bck-up", "load"], ["--email", "--password-fd", "--force", "--from-wallet", "--pseudo", "PATH"]),
+                           (["bck-up", "load"], ["--email", "--password-fd", "--force", "--from-wallet", "--pseudo", "--item", "--at", "PATH"]),
                            (["wallet", "push"], ["--wallet", "--email", "--password-fd", "--pseudo"]),
-                           (["wallet", "pull"], ["--wallet", "--email", "--password-fd", "--pseudo", "--force"])):
+                           (["wallet", "pull"], ["--wallet", "--email", "--password-fd", "--pseudo", "--item", "--at", "--force"])):
         with pytest.raises(SystemExit) as stop:
             cli.main([*words, "--help"])
         assert stop.value.code == 0
@@ -452,7 +515,7 @@ def test_every_name_of_all_resolves_and_star_import_works():
     namespace: dict = {}
     exec("from sshKeyGen import *", namespace)  # noqa: S102 - the statement under test
     assert all(name in namespace for name in sshKeyGen.__all__)
-    for name in ("ENTRY_NAME", "WALLETS", "BitwardenAdapter", "WalletAdapter", "WalletError", "get_adapter",
+    for name in ("WALLETS", "BitwardenAdapter", "WalletAdapter", "WalletError", "get_adapter",
                  "pack_store", "unpack_store", "archive_info", "BACKUP_INFO", "BLOB_MAGIC"):
         assert name in sshKeyGen.__all__
     assert "push_sealed" not in sshKeyGen.__all__ and "pull_sealed" not in sshKeyGen.__all__
@@ -502,15 +565,16 @@ def test_real_archive_and_wallet_round_trip_through_cli_main(capsys, tmp_path, m
     monkeypatch.setattr(wallet, "get_adapter", lambda name: wallet.BitwardenAdapter(runner=bw, which=lambda t: "/usr/bin/bw"))
     monkeypatch.setattr(cli.shutil, "which", lambda tool: "/usr/bin/bw")
     # a file, then back from the file
+    monkeypatch.setattr(cli, "_utc_now", lambda: datetime(2026, 12, 22, 16, 45, 0, tzinfo=UTC))
     out_file = tmp_path / "me.bck.ukey"
     assert run(capsys, ["bck-up", "create", "--email", EMAIL, "--out", str(out_file)], PASSWORD)[0] == 0
     clear_store(tmp_path)
     code, out, err = run(capsys, ["bck-up", "load", "--email", EMAIL, str(out_file)], PASSWORD)
-    assert (code, err) == (0, "") and "pseudo me" in out
+    assert (code, err) == (0, "") and f"made 2026-12-22T16:45:00Z, pseudo {EMAIL}" in out
     assert {f.path.name: f.path.read_bytes() for f in KeyGen.store_files()} == original
     # the wallet, with the short forms
     code, out, err = run(capsys, ["wallet", "push", "--email", EMAIL], PASSWORD)
-    assert (code, err) == (0, "") and "attachment me.bck.ukey" in out
+    assert (code, err) == (0, "") and f"item {NAME}" in out
     clear_store(tmp_path)
     code, out, err = run(capsys, ["wallet", "pull", "--email", EMAIL], PASSWORD)
     assert (code, err) == (0, "")

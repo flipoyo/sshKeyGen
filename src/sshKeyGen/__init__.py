@@ -19,6 +19,7 @@ from sshKeyGen.archive import (
     archive_name,
     check_pseudo,
     default_pseudo,
+    item_title,
     pack_store,
     unpack_store,
 )
@@ -47,7 +48,6 @@ from sshKeyGen.keygen import (
 
 try:  # the wallet adapters import keygen, never the reverse; absent only in a trimmed copy
     from sshKeyGen.wallet import (
-        ENTRY_NAME,
         WALLETS,
         BitwardenAdapter,
         WalletAdapter,
@@ -63,7 +63,6 @@ __all__ = [
     "BLOB_MAGIC",
     "BLOB_MAX",
     "CRYPT_INFO",
-    "ENTRY_NAME",
     "WALLETS",
     "ArchiveError",
     "ArchiveInfo",
@@ -98,6 +97,7 @@ __all__ = [
     "derive",
     "explore",
     "get_adapter",
+    "item_title",
     "key_name",
     "pack_store",
     "read_host",

@@ -16,7 +16,7 @@ graph LR
     F --> B
 ```
 
-genkey never holds the wallet's secret. The archive is one sealed file, `<pseudo>.bck.ukey`, that holds
+genkey never holds the wallet's secret. The archive is one sealed file, `<TS>-<uid>.bck.ukey` (`uid` is the hash that names your `<uid>.ukey`), that holds
 sealed files only: never a plain key, never `~/.ssh/config`, and your master password is never in the
 wallet. It runs only when you ask, never by itself.
 
@@ -32,11 +32,18 @@ export BW_SESSION="..."   # the line bw unlock printed
 pixi run genkey bck-up create --email me@x.org --to-wallet
 ```
 
-You should see: `packed <name>` for each file, `archive: <pseudo>.bck.ukey, <n> file(s), sha256 ...`, then
-`wallet: bitwarden, entry "genkey sealed files", attachment <pseudo>.bck.ukey`.
+You should see: `packed <name>` for each file, `archive: <TS>-<uid>.bck.ukey, <n> file(s), sha256 ...`, then
+`wallet: bitwarden, item <TS>-<label>.bck.ukey, attachment <TS>-<uid>.bck.ukey`.
+
+Each backup is a new item: a secure note titled `<TS>-<label>.bck.ukey` with one attachment `<TS>-<uid>.bck.ukey`.
+`TS` is the UTC time (like `20261222T164500Z`), `label` is your full e-mail, or `--pseudo NAME`: only the title
+holds it.
+
+You can find and download the file by hand in Bitwarden. Nothing is replaced: old items stay until you delete them.
 
 It asks your master password once; a typo stops it before anything leaves.
-Run it again after each addition.
+Two identities: give `--email MAIN --email OTHER`, one master password each, in that order. A sealed file
+cannot name its own e-mail, so genkey cannot tell which one it is: test one with `genkey list --file --email X`.
 
 `genkey wallet push` is the short form. `--out FILE` writes the archive to a file instead.
 
@@ -49,9 +56,14 @@ before it writes a file; a file it replaces needs `--force` and stays as `<name>
 pixi run genkey bck-up load --email me@x.org --from-wallet
 ```
 
-You should see: `unpacked <name> (written)` for each file, then `made <date>, pseudo <pseudo>`.
-`genkey wallet pull` is the short form. `--pseudo NAME` picks one archive when the wallet holds several.
-From a file, give its path instead of `--from-wallet`. It refuses to write inside a git work tree.
+It takes the newest item of that label and prints `using <title>`. Then: `unpacked <name> (written)` for each
+file, and `made <date>, pseudo <label>`. `genkey wallet pull` is the short form.
+
+Pick another with `--at 20261222` or `--at 20261222T1645` (a date), `--item TITLE` (one exact title),
+or `--pseudo LABEL` (another label).
+
+From a file, give its path instead of `--from-wallet`.
+It refuses to write inside a git work tree.
 
 ## 3. Check the restored copy opens
 
@@ -64,16 +76,17 @@ You should see: `file: <path>` and `opens: level N, K key(s)`, then your keys
 
 ## Any other wallet
 
-Make the archive with `--out FILE` (not `--to-wallet`), attach that one file to your wallet by hand,
-and keep the master password out of it. To restore, save the file and run `bck-up load PATH`.
+Make the archive with `--out PATH` (not `--to-wallet`): it writes `./<TS>-<uid>.bck.ukey`, with no e-mail in its
+name. Attach that one file to your wallet by hand, and keep the master password out of it. To restore, save
+the file and run `bck-up load PATH`.
 
 ## If it fails
 
 | Message | Do |
 |---|---|
 | `bw ... was not found`, `Bitwarden is locked`, or the snap `bw` has no `~/snap/bw/common` | install `bw`, or `bw unlock` and export the `BW_SESSION` line; for the snap, run `bw` once; then run again |
-| `no UniversalKey opens with this e-mail and master password`, or `no sealed file to pack` | wrong e-mail or password, or no file yet: make one with card 02; nothing was made or written |
-| `<name> here differs from the one in the archive ... --force` | the file on this machine is not the archived one: run again with `--force` to keep it as `<name>.bak` |
+| wrong e-mail or password, `no sealed file to pack`, or `sealed under an identity that none of the --email you gave opens` | check them, or make a file with card 02; with two identities give both `--email`; nothing was made or written |
+| `the wallet holds no archive of <label>; it holds: ...`, `the wallet already holds <title>`, or `differs ... --force` | use `--pseudo` or `--at` from the list; same second, run again; `--force` keeps the old file as `<name>.bak` |
 
 ## Next
 

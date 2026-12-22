@@ -17,8 +17,8 @@ No logic lives here (ticket, section 3). Every field has a name:
     genkey where [--since YYYY-MM-DD]                          the sealed files, and which to copy to your wallet (no password)
     genkey bck-up create --email E [--email E2 ...] [--pseudo P] [--out PATH | --to-wallet [NAME]]
                                                                seal every sealed file of the store into one archive
-                                                               <pseudo>.bck.ukey (master password asked once per e-mail)
-    genkey bck-up load --email E [--force] (PATH | --from-wallet [NAME] [--pseudo P])
+                                                               <TS>-<label>.bck.ukey (master password asked once per e-mail)
+    genkey bck-up load --email E [--force] (PATH | --from-wallet [NAME] [--item TITLE] [--at TS] [--pseudo P])
                                                                open the archive and write its files back, checked first
     genkey wallet push --email E [--email E2 ...] [--pseudo P]   short form of bck-up create --to-wallet
     genkey wallet pull --email E [--pseudo P] [--force]          short form of bck-up load --from-wallet
@@ -268,7 +268,8 @@ def _parser() -> argparse.ArgumentParser:
     wh.add_argument("--since", type=_since, default=None, metavar="YYYY-MM-DD",
                     help="copy only the files changed on or after this date (default: all)")
     wallets = _wallet_names()
-    pseudo_help = "the archive's name is <PSEUDO>.bck.ukey (default on create: the part of the first e-mail before the @)"
+    pseudo_help = ("the wallet item's title is <TS>-<PSEUDO>.bck.ukey, TS the UTC moment (default PSEUDO: the first e-mail, whole); "
+                   "the file and the attachment are <TS>-<uid>.bck.ukey, with no e-mail")
 
     def multi(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--email", dest="emails", action="append", metavar="EMAIL",
@@ -283,14 +284,19 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
         sp.add_argument("--force", action="store_true", help=force_help)
 
+    pick_help = ("with --from-wallet: take the items of this label, titled <TS>-<PSEUDO>.bck.ukey (default: the --email), "
+                 "the newest unless --at")
+    attach_help = ("with --from-wallet: take exactly the item with this title, e.g. 20261222T164500Z-me@x.org.bck.ukey "
+                   "(also an older item with another title when it holds exactly one .bck.ukey attachment)")
+    at_help = "with --from-wallet: take the archive whose TS starts with this, e.g. 20261222 or 20261222T1645"
     wallet_help = f"which password manager (default: {wallets[0]})"
     bk = sub.add_parser("bck-up", help="seal the whole store into one archive, or open one back (create, load)")
     bsub = bk.add_subparsers(dest="bck_action", required=True, metavar="{create,load}")
-    bc = bsub.add_parser("create", help="seal every sealed file of the store into one archive <pseudo>.bck.ukey")
+    bc = bsub.add_parser("create", help="seal every sealed file of the store into one archive <TS>-<uid>.bck.ukey")
     multi(bc)
     where_to = bc.add_mutually_exclusive_group()
     where_to.add_argument("--out", metavar="PATH",
-                          help="the file to write (default: ./<pseudo>.bck.ukey); a folder gets <pseudo>.bck.ukey in it; "
+                          help="the file to write (default: ./<TS>-<uid>.bck.ukey); a folder gets <TS>-<uid>.bck.ukey in it; "
                                "never over an existing file, never in the store folder or a git work tree")
     where_to.add_argument("--to-wallet", nargs="?", const=wallets[0], default=None, choices=wallets, metavar="NAME",
                           help=f"put the archive in your password manager instead of a file (default wallet: {wallets[0]})")
@@ -299,14 +305,18 @@ def _parser() -> argparse.ArgumentParser:
     bl.add_argument("path", nargs="?", metavar="PATH", help="the archive file (or use --from-wallet)")
     bl.add_argument("--from-wallet", nargs="?", const=wallets[0], default=None, choices=wallets, metavar="NAME",
                     help=f"take the archive from your password manager (default wallet: {wallets[0]})")
-    bl.add_argument("--pseudo", metavar="PSEUDO", help="with --from-wallet: the archive <PSEUDO>.bck.ukey (needed only if the wallet holds several)")
+    bl.add_argument("--pseudo", metavar="PSEUDO", help=pick_help)
+    bl.add_argument("--item", metavar="TITLE", help=attach_help)
+    bl.add_argument("--at", metavar="TS", help=at_help)
     wl = sub.add_parser("wallet", help="short forms of bck-up for your password manager (push, pull)")
     wsub = wl.add_subparsers(dest="wallet_action", required=True, metavar="{push,pull}")
     wpush = wsub.add_parser("push", help="the same as: bck-up create --to-wallet; asks the master password")
     multi(wpush)
     wpull = wsub.add_parser("pull", help="the same as: bck-up load --from-wallet; an old file stays as .bak with --force")
     single(wpull, "replace a differing file, keeping the old one as NAME.bak")
-    wpull.add_argument("--pseudo", metavar="PSEUDO", help="the archive <PSEUDO>.bck.ukey (needed only if the wallet holds several)")
+    wpull.add_argument("--pseudo", metavar="PSEUDO", help=pick_help)
+    wpull.add_argument("--item", metavar="TITLE", help=attach_help)
+    wpull.add_argument("--at", metavar="TS", help=at_help)
     for wp in (wpush, wpull):
         wp.add_argument("--wallet", choices=wallets, default=wallets[0], help=wallet_help)
     us = sub.add_parser("use", help="make a Host of ~/.ssh/config use the key NAME: changes only its IdentityFile line")
@@ -454,8 +464,12 @@ def _parse_archive(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
                 parser.error("give the archive PATH or --from-wallet, not both")
             if not args.path and not args.from_wallet:
                 parser.error("give the archive PATH, or --from-wallet to take it from your wallet")
-            if args.pseudo and not args.from_wallet:
-                parser.error("--pseudo goes with --from-wallet")
+            if (args.pseudo or args.item or args.at) and not args.from_wallet:
+                parser.error("--pseudo, --item and --at go with --from-wallet")
+        if args.item and (args.pseudo or args.at):
+            parser.error("--item names one archive: do not add --pseudo or --at")
+        if args.at and not re.fullmatch(r"[0-9TZ]{1,16}", args.at):
+            parser.error("--at is a start of the UTC moment, like 20261222 or 20261222T1645")
     for fd in fds:
         if not 0 <= fd <= MAX_FD:
             parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
@@ -719,10 +733,13 @@ def _check_wallet_tool(args: argparse.Namespace, wallet_name: str):
     return adapter
 
 
-def _archive_target(out: str | None, archive) -> Path:
-    """Where the archive file goes, refused before any password: never in a git work tree, the store, or over a file."""
+def _archive_target(out: str | None, name: str, suffix: str) -> Path:
+    """Where the archive file ``name`` goes: never in a git work tree, the store, or over a file.
+
+    Called once before any password with a stand-in name (the uid is not known yet), then again with the real one.
+    """
     given = Path(out).expanduser() if out is not None else None
-    target = given / archive.name if given is not None and given.is_dir() else (given or Path.cwd() / archive.name)
+    target = given / name if given is not None and given.is_dir() else (given or Path.cwd() / name)
     target = Path(os.path.abspath(target))
     folder = target.parent
     if inside_git_worktree(folder):
@@ -731,8 +748,8 @@ def _archive_target(out: str | None, archive) -> Path:
     real = Path(os.path.realpath(folder))
     if real == store or store in real.parents:
         raise KeyGenError("refusing to write an archive inside the store folder")
-    if not target.name.endswith(archive.suffix):
-        raise KeyGenError(f"the archive file name must end with {archive.suffix}")
+    if not target.name.endswith(suffix):
+        raise KeyGenError(f"the archive file name must end with {suffix}")
     if os.path.lexists(target):
         raise KeyGenError(f"{safe_text(target.name)} already exists: choose another --out")
     return target
@@ -760,35 +777,55 @@ def _write_archive(target: Path, data: bytes) -> None:
             pass
 
 
-class _Name:
-    """The archive's file name and suffix, resolved once (``--pseudo``, else the first e-mail's)."""
+def _utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
 
-    def __init__(self, archive, pseudo: str | None, email: str) -> None:
+
+class _Name:
+    """The label (``--pseudo``, else the first e-mail, whole) and the archive's names, resolved once.
+
+    The label and the item title (the only name that holds an e-mail) are known at once; the file and
+    attachment name ``<TS>-<uid>.bck.ukey`` needs the main identity's uid, set with ``bind`` once it is open.
+    """
+
+    def __init__(self, archive, pseudo: str | None, email: str, moment: datetime.datetime) -> None:
+        self._archive, self._moment = archive, moment
         self.pseudo = archive.check_pseudo(pseudo) if pseudo else archive.default_pseudo(email)
-        self.name = archive.archive_name(self.pseudo)
+        self.title = archive.item_title(self.pseudo, moment)
         self.suffix = archive.ARCHIVE_SUFFIX
+        self.name = archive.archive_name("0" * 64, moment)  # a stand-in until ``bind``
+
+    def bind(self, uid: str) -> None:
+        self.name = self._archive.archive_name(uid, self._moment)
 
 
 def _bck_create(args: argparse.Namespace) -> int:
     """bck-up create and wallet push, in the frozen order (AdditionalSpecs 2.4, A7); every refusal comes before a write."""
     archive = _archive_module()
-    label = _Name(archive, args.pseudo, args.emails[0])
-    target = None if args.to_wallet else _archive_target(args.out, label)
+    moment = _utc_now().replace(microsecond=0)  # the file name's TS and the manifest's date are this one moment
+    label = _Name(archive, args.pseudo, args.emails[0], moment)
+    if not args.to_wallet:
+        _archive_target(args.out, label.name, label.suffix)  # a first look before any password; the name is final below
     passwords = _read_passwords(args)
     kgs = [_open_identity(email, password, main=i == 0) for i, (email, password) in enumerate(zip(args.emails, passwords))]
+    label.bind(kgs[0].uid)
+    target = None if args.to_wallet else _archive_target(args.out, label.name, label.suffix)
     adapter = _check_wallet_tool(args, args.to_wallet) if args.to_wallet else None
-    data, names = archive.pack_store(kgs[0], pseudo=label.pseudo, others=kgs[1:])
+    for position, (email, kg) in enumerate(zip(args.emails, kgs)):
+        role = "main" if position == 0 else "also"
+        print(f"{role} identity {safe_text(email)}: opens {kg.universal_path().name}")
+    data, names = archive.pack_store(kgs[0], pseudo=label.pseudo, others=kgs[1:], now=lambda: moment)
     if target is not None:
         _write_archive(target, data)
     else:
-        adapter.push(label.name, data)
+        adapter.push(label.title, label.name, data)
     for name in names:
         print(f"packed {safe_text(name)}")
     print(f"archive: {label.name}, {len(names)} file(s), sha256 {hashlib.sha256(data).hexdigest()}")
     if target is not None:
         print(f"written to {safe_text(str(target))}")
     else:
-        print(f'wallet: {adapter.name}, entry "{_wallet_module().ENTRY_NAME}", attachment {label.name}')
+        print(f"wallet: {adapter.name}, item {safe_text(label.title)}, attachment {label.name}")
     return 0
 
 
@@ -803,21 +840,36 @@ def _read_archive_file(path: str) -> bytes:
     return data
 
 
+def _capped_names(names: list[str], limit: int = 10) -> str:
+    """At most ``limit`` names, each through ``safe_text``, then ``... and N more``."""
+    text = ", ".join(safe_text(n) for n in names[:limit])
+    return text + (f", ... and {len(names) - limit} more" if len(names) > limit else "")
+
+
 def _fetch_archive(args: argparse.Namespace, archive) -> bytes:
-    """The sealed archive from PATH, or from the wallet (the only one there, or the one --pseudo names)."""
+    """The sealed archive from PATH, or from the wallet: the named item, else the newest of the label (or of --at)."""
     if not args.from_wallet:
         return _read_archive_file(args.path)
     adapter = _check_wallet_tool(args, args.from_wallet)
     wallet = _wallet_module()
-    if args.pseudo:
-        return adapter.pull(archive.archive_name(args.pseudo))
-    found = [n for n in adapter.names() if n.endswith(archive.ARCHIVE_SUFFIX)]
-    if not found:
-        raise wallet.WalletError("the wallet holds no archive")
-    if len(found) > 1:
-        listed = ", ".join(safe_text(n) for n in found)
-        raise wallet.WalletError(f"the wallet holds several archives ({listed}): choose one with --pseudo")
-    return adapter.pull(found[0])
+    chosen = args.item
+    if not chosen:
+        label = archive.check_pseudo(args.pseudo) if args.pseudo else archive.default_pseudo(args.emails[0])
+        held = adapter.names()
+        hits = archive.select_archives(held, label, args.at)
+        if not hits:
+            listing = _capped_names(sorted(held, reverse=True))
+            if not held:
+                raise wallet.WalletError("the wallet holds no archive")
+            if args.at and archive.select_archives(held, label):
+                moments = _capped_names(sorted((archive.parse_item_title(n)[0] for n in archive.select_archives(held, label)),
+                                               reverse=True))
+                raise wallet.WalletError(f"the wallet holds no archive of {safe_text(label)} at {safe_text(args.at)}; "
+                                         f"it holds those made at: {moments}")
+            raise wallet.WalletError(f"the wallet holds no archive of {safe_text(label)}; it holds: {listing}")
+        chosen = hits[0]
+    print(f"using {safe_text(chosen)}")
+    return adapter.pull(chosen)
 
 
 def _bck_load(args: argparse.Namespace) -> int:
