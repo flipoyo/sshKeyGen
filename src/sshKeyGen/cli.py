@@ -15,8 +15,13 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                --public: the public lines to paste; --file [PATH]: open a
                                                                copy (with no PATH, your own ~/.cgs/.ukey/<uid>.ukey)
     genkey where [--since YYYY-MM-DD]                          the sealed files, and which to copy to your wallet (no password)
-    genkey wallet push [--wallet NAME]                         copy the sealed files to your password manager (asks no password)
-    genkey wallet pull [--wallet NAME] --email me@x.org        bring them back, checked first; an old file stays as .bak
+    genkey bck-up create --email E [--email E2 ...] [--pseudo P] [--out PATH | --to-wallet [NAME]]
+                                                               seal every sealed file of the store into one archive
+                                                               <pseudo>.bck.ukey (master password asked once per e-mail)
+    genkey bck-up load --email E [--force] (PATH | --from-wallet [NAME] [--pseudo P])
+                                                               open the archive and write its files back, checked first
+    genkey wallet push --email E [--email E2 ...] [--pseudo P]   short form of bck-up create --to-wallet
+    genkey wallet pull --email E [--pseudo P] [--force]          short form of bck-up load --from-wallet
     genkey use NAME [--host ALIAS] [--no-test]                 make a Host of ~/.ssh/config use the key NAME, then test it
     genkey create --email me@x.org --server htb1 --hosts-file secrets/hosts.toml --host laptop
                                                                the Host block takes address, port and login from the inventory
@@ -59,6 +64,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import getpass
+import hashlib
 import importlib
 import os
 import re
@@ -88,11 +94,12 @@ from sshKeyGen.keygen import (
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", "wallet", *CRYPT_COMMANDS}
+            "local-memory-clean-up", "wallet", "bck-up", *CRYPT_COMMANDS}
 WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
 _BW_ABSENT = "bw (the Bitwarden command-line tool) was not found: install it, then run: bw login"
 _BW_LOCKED = ("Bitwarden is locked: run bw unlock, then export the BW_SESSION line it prints, "
-              "then run genkey wallet {action} again")
+              "then run genkey {action} again")
+ARCHIVE_READ_MAX = 256 * 1024 * 1024
 TOP_LEVEL = {"-h", "--help", "--version"}
 MASTER_PROMPT = "Master password (16+ characters): "
 KEY_PROMPT = "Key passphrase (8+ characters): "
@@ -175,6 +182,11 @@ def _wallet_module():
     return importlib.import_module("sshKeyGen.wallet")
 
 
+def _archive_module():
+    """The archive module (lane L1), imported only when a bck-up or wallet command runs."""
+    return importlib.import_module("sshKeyGen.archive")
+
+
 def _wallet_names() -> tuple[str, ...]:
     try:
         return tuple(_wallet_module().WALLETS)
@@ -255,16 +267,48 @@ def _parser() -> argparse.ArgumentParser:
     wh = sub.add_parser("where", help="list the sealed files and say which to copy to your wallet (asks no password)")
     wh.add_argument("--since", type=_since, default=None, metavar="YYYY-MM-DD",
                     help="copy only the files changed on or after this date (default: all)")
-    wl = sub.add_parser("wallet", help="copy the sealed files to, or back from, your password manager")
-    wsub = wl.add_subparsers(dest="wallet_action", required=True, metavar="{push,pull}")
     wallets = _wallet_names()
-    wpush = wsub.add_parser("push", help="copy every sealed file to your wallet (asks no password)")
-    wpull = wsub.add_parser("pull", help="bring your sealed files back from your wallet; an old file stays as .bak")
+    pseudo_help = "the archive's name is <PSEUDO>.bck.ukey (default on create: the part of the first e-mail before the @)"
+
+    def multi(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--email", dest="emails", action="append", metavar="EMAIL",
+                        help="your login; give it again for each other identity to pack (the first is the main one; required)")
+        sp.add_argument("--password-fd", dest="password_fds", action="append", type=int, metavar="N",
+                        help="read a master password from file descriptor N; give it once per --email, in order "
+                             "(without it, each is asked with a prompt)")
+        sp.add_argument("--pseudo", metavar="PSEUDO", help=pseudo_help)
+
+    def single(sp: argparse.ArgumentParser, force_help: str) -> None:
+        sp.add_argument("--email", dest="emails", action="append", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
+        sp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
+        sp.add_argument("--force", action="store_true", help=force_help)
+
+    wallet_help = f"which password manager (default: {wallets[0]})"
+    bk = sub.add_parser("bck-up", help="seal the whole store into one archive, or open one back (create, load)")
+    bsub = bk.add_subparsers(dest="bck_action", required=True, metavar="{create,load}")
+    bc = bsub.add_parser("create", help="seal every sealed file of the store into one archive <pseudo>.bck.ukey")
+    multi(bc)
+    where_to = bc.add_mutually_exclusive_group()
+    where_to.add_argument("--out", metavar="PATH",
+                          help="the file to write (default: ./<pseudo>.bck.ukey); a folder gets <pseudo>.bck.ukey in it; "
+                               "never over an existing file, never in the store folder or a git work tree")
+    where_to.add_argument("--to-wallet", nargs="?", const=wallets[0], default=None, choices=wallets, metavar="NAME",
+                          help=f"put the archive in your password manager instead of a file (default wallet: {wallets[0]})")
+    bl = bsub.add_parser("load", help="open an archive and write its sealed files back; checked whole before the first write")
+    single(bl, "replace a differing file, keeping the old one as NAME.bak")
+    bl.add_argument("path", nargs="?", metavar="PATH", help="the archive file (or use --from-wallet)")
+    bl.add_argument("--from-wallet", nargs="?", const=wallets[0], default=None, choices=wallets, metavar="NAME",
+                    help=f"take the archive from your password manager (default wallet: {wallets[0]})")
+    bl.add_argument("--pseudo", metavar="PSEUDO", help="with --from-wallet: the archive <PSEUDO>.bck.ukey (needed only if the wallet holds several)")
+    wl = sub.add_parser("wallet", help="short forms of bck-up for your password manager (push, pull)")
+    wsub = wl.add_subparsers(dest="wallet_action", required=True, metavar="{push,pull}")
+    wpush = wsub.add_parser("push", help="the same as: bck-up create --to-wallet; asks the master password")
+    multi(wpush)
+    wpull = wsub.add_parser("pull", help="the same as: bck-up load --from-wallet; an old file stays as .bak with --force")
+    single(wpull, "replace a differing file, keeping the old one as NAME.bak")
+    wpull.add_argument("--pseudo", metavar="PSEUDO", help="the archive <PSEUDO>.bck.ukey (needed only if the wallet holds several)")
     for wp in (wpush, wpull):
-        wp.add_argument("--wallet", choices=wallets, default=wallets[0],
-                        help=f"which password manager (default: {wallets[0]})")
-    wpull.add_argument("--email", dest="email_opt", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
-    wpull.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
+        wp.add_argument("--wallet", choices=wallets, default=wallets[0], help=wallet_help)
     us = sub.add_parser("use", help="make a Host of ~/.ssh/config use the key NAME: changes only its IdentityFile line")
     us.add_argument("name", nargs="?", metavar="NAME", help=argparse.SUPPRESS)
     us.add_argument("--name", dest="name_opt", metavar="NAME", help="the key, e.g. id_ed25519_github_laptop (required)")
@@ -329,8 +373,9 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     fd = getattr(args, "password_fd", None)
     if fd is not None and not 0 <= fd <= MAX_FD:
         parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
-    if args.command in {"crypt-lock", "where", "local-memory-clean-up"} or (
-            args.command == "wallet" and args.wallet_action == "push"):
+    if args.command in {"bck-up", "wallet"}:
+        return _parse_archive(parser, args)
+    if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
         return args  # no e-mail, no password (a real clean reads its own, _check_requester)
     if args.command == "use":
         _merge(parser, args, "email", required=False)
@@ -381,6 +426,42 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     if args.command in {"load", "export", "make-universal"}:
         _merge(parser, args, "name", required=args.command != "load")
         args.name = args.name or None
+    return args
+
+
+def _parse_archive(parser: argparse.ArgumentParser, args: argparse.Namespace) -> argparse.Namespace:
+    """bck-up and wallet: one shape for both. Every usage error here is exit 2, before any password is read."""
+    if args.command == "wallet":
+        action = {"push": "create", "pull": "load"}[args.wallet_action]
+        args.label = f"wallet {args.wallet_action}"
+        args.to_wallet = args.from_wallet = args.wallet
+        args.out = args.path = None
+    else:
+        action = args.bck_action
+        args.label = f"bck-up {action}"
+    args.action = action
+    if action == "create":
+        emails, fds = args.emails or [], args.password_fds or []
+        if not emails:
+            parser.error("--email is required")
+    else:
+        emails = args.emails or []
+        if len(emails) != 1:
+            parser.error("give --email once" if emails else "--email is required")
+        fds = [] if args.password_fd is None else [args.password_fd]
+        if args.command == "bck-up":
+            if args.path and args.from_wallet:
+                parser.error("give the archive PATH or --from-wallet, not both")
+            if not args.path and not args.from_wallet:
+                parser.error("give the archive PATH, or --from-wallet to take it from your wallet")
+            if args.pseudo and not args.from_wallet:
+                parser.error("--pseudo goes with --from-wallet")
+    for fd in fds:
+        if not 0 <= fd <= MAX_FD:
+            parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
+    if fds and len(fds) != len(emails):
+        parser.error(f"give --password-fd once per --email ({len(emails)} e-mail(s), {len(fds)} descriptor(s)), or not at all")
+    args.emails, args.fds = emails, fds
     return args
 
 
@@ -604,40 +685,157 @@ def _where(args: argparse.Namespace) -> int:
     return 0
 
 
-def _wallet(args: argparse.Namespace) -> int:
-    """wallet push and wallet pull: the tool is checked before any file is read or any password asked."""
-    wallet = _wallet_module()
-    action = args.wallet_action
-    adapter = wallet.get_adapter(args.wallet)
-    tool = WALLET_TOOLS.get(args.wallet, args.wallet)
-    if shutil.which(tool) is None:
+def _store_directory() -> Path:
+    base = os.environ.get(UNIVERSAL_KEY_DIR_ENV)
+    return Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR
+
+
+def _read_passwords(args: argparse.Namespace) -> list[str]:
+    """One master password per e-mail, in order: from its descriptor, else a prompt. Each is read once (D6, S6)."""
+    if args.fds:
+        return [_fd_line(fd) for fd in args.fds]
+    return [getpass.getpass(f"Master password for {email}: ") for email in args.emails]
+
+
+def _open_identity(email: str, password: str, main: bool) -> KeyGen:
+    """The UniversalKey of this e-mail must open with this password: a typo seals and fetches nothing."""
+    kg = KeyGen(email, password)
+    path = kg.universal_path()
+    try:
+        kg.universal_open(path.read_bytes())
+    except (OSError, KeyGenError, ValueError, KeyError, TypeError):
+        text = "no UniversalKey opens with this e-mail and master password: nothing made"
+        raise KeyGenError(text if main else f"{safe_text(email)}: {text}") from None
+    return kg
+
+
+def _check_wallet_tool(args: argparse.Namespace, wallet_name: str):
+    """The adapter of the wallet, its tool found and unlocked, before any wallet call that writes or reads."""
+    adapter = _wallet_module().get_adapter(wallet_name)
+    if shutil.which(WALLET_TOOLS.get(wallet_name, wallet_name)) is None:
         raise KeyGenError(_BW_ABSENT)
     if not adapter.available():
-        raise KeyGenError(_BW_LOCKED.format(action=action))
-    if action == "push":
-        # push asks no password: only the class method store_files is used, so the class stands for kg
-        names = wallet.push_sealed(KeyGen, adapter)
-        for name in names:
-            print(f"pushed {name}")
-        print(f'wallet: {adapter.name}, entry "{wallet.ENTRY_NAME}", {len(names)} file(s)')
-        return 0
-    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+        raise KeyGenError(_BW_LOCKED.format(action=args.label))
+    return adapter
 
-    def stamp() -> tuple[bool, int]:
-        path = kg.universal_path()
-        return (path.exists(), path.stat().st_mtime_ns if path.exists() else 0)
 
-    before = stamp()
+def _archive_target(out: str | None, archive) -> Path:
+    """Where the archive file goes, refused before any password: never in a git work tree, the store, or over a file."""
+    given = Path(out).expanduser() if out is not None else None
+    target = given / archive.name if given is not None and given.is_dir() else (given or Path.cwd() / archive.name)
+    target = Path(os.path.abspath(target))
+    folder = target.parent
+    if inside_git_worktree(folder):
+        raise KeyGenError(f"refusing to write an archive inside a git work tree: {safe_text(str(folder))}")
+    store = Path(os.path.realpath(_store_directory()))
+    real = Path(os.path.realpath(folder))
+    if real == store or store in real.parents:
+        raise KeyGenError("refusing to write an archive inside the store folder")
+    if not target.name.endswith(archive.suffix):
+        raise KeyGenError(f"the archive file name must end with {archive.suffix}")
+    if os.path.lexists(target):
+        raise KeyGenError(f"{safe_text(target.name)} already exists: choose another --out")
+    return target
+
+
+def _write_archive(target: Path, data: bytes) -> None:
+    """0600 from the first byte, atomic, and never over an existing file (a hard link fails where a rename would replace)."""
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
     try:
-        done = wallet.pull_sealed(kg, adapter)
-    except wallet.WalletError as error:
-        if stamp() != before:
-            raise wallet.WalletError(f"{error}; the UniversalKey was already written and is kept") from error
-        raise
-    for name, replaced in done:
-        print(f"pulled {name} (replaced; the old one is {name}.bak)" if replaced else f"pulled {name} (new)")
-    print(f"wallet: {adapter.name}, {len(done)} file(s); check with: genkey list --email {shlex.quote(args.email)} --file")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(tmp, target)
+    except FileExistsError:
+        raise KeyGenError(f"{safe_text(target.name)} already exists: choose another --out") from None
+    except OSError as error:
+        raise KeyGenError(f"cannot write {safe_text(str(target))}: {safe_text(error.strerror or 'error')}") from None
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+class _Name:
+    """The archive's file name and suffix, resolved once (``--pseudo``, else the first e-mail's)."""
+
+    def __init__(self, archive, pseudo: str | None, email: str) -> None:
+        self.pseudo = archive.check_pseudo(pseudo) if pseudo else archive.default_pseudo(email)
+        self.name = archive.archive_name(self.pseudo)
+        self.suffix = archive.ARCHIVE_SUFFIX
+
+
+def _bck_create(args: argparse.Namespace) -> int:
+    """bck-up create and wallet push, in the frozen order (AdditionalSpecs 2.4, A7); every refusal comes before a write."""
+    archive = _archive_module()
+    label = _Name(archive, args.pseudo, args.emails[0])
+    target = None if args.to_wallet else _archive_target(args.out, label)
+    passwords = _read_passwords(args)
+    kgs = [_open_identity(email, password, main=i == 0) for i, (email, password) in enumerate(zip(args.emails, passwords))]
+    adapter = _check_wallet_tool(args, args.to_wallet) if args.to_wallet else None
+    data, names = archive.pack_store(kgs[0], pseudo=label.pseudo, others=kgs[1:])
+    if target is not None:
+        _write_archive(target, data)
+    else:
+        adapter.push(label.name, data)
+    for name in names:
+        print(f"packed {safe_text(name)}")
+    print(f"archive: {label.name}, {len(names)} file(s), sha256 {hashlib.sha256(data).hexdigest()}")
+    if target is not None:
+        print(f"written to {safe_text(str(target))}")
+    else:
+        print(f'wallet: {adapter.name}, entry "{_wallet_module().ENTRY_NAME}", attachment {label.name}')
     return 0
+
+
+def _read_archive_file(path: str) -> bytes:
+    try:
+        with open(Path(path).expanduser(), "rb") as handle:
+            data = handle.read(ARCHIVE_READ_MAX + 1)
+    except OSError:
+        raise KeyGenError(f"cannot read {safe_text(path)}") from None
+    if len(data) > ARCHIVE_READ_MAX:
+        raise KeyGenError(f"cannot read {safe_text(path)}: more than 256 MiB")
+    return data
+
+
+def _fetch_archive(args: argparse.Namespace, archive) -> bytes:
+    """The sealed archive from PATH, or from the wallet (the only one there, or the one --pseudo names)."""
+    if not args.from_wallet:
+        return _read_archive_file(args.path)
+    adapter = _check_wallet_tool(args, args.from_wallet)
+    wallet = _wallet_module()
+    if args.pseudo:
+        return adapter.pull(archive.archive_name(args.pseudo))
+    found = [n for n in adapter.names() if n.endswith(archive.ARCHIVE_SUFFIX)]
+    if not found:
+        raise wallet.WalletError("the wallet holds no archive")
+    if len(found) > 1:
+        listed = ", ".join(safe_text(n) for n in found)
+        raise wallet.WalletError(f"the wallet holds several archives ({listed}): choose one with --pseudo")
+    return adapter.pull(found[0])
+
+
+def _bck_load(args: argparse.Namespace) -> int:
+    """bck-up load and wallet pull: needs the e-mail and password only; the archive says its own pseudo (D3)."""
+    archive = _archive_module()
+    kg = KeyGen(args.emails[0], _read_passwords(args)[0])
+    sealed = _fetch_archive(args, archive)
+    info = archive.archive_info(kg, sealed)  # opens and checks the whole archive: nothing is written yet
+    done = archive.unpack_store(kg, sealed, force=args.force)
+    for name, status in done:
+        shown = f"replaced; the old one is {safe_text(name)}.bak" if status.startswith("kept") else status
+        print(f"unpacked {safe_text(name)} ({shown})")
+    print(f"made {info.made}, pseudo {safe_text(info.pseudo)}")
+    return _where(argparse.Namespace(since=None))
+
+
+def _bck(args: argparse.Namespace) -> int:
+    return _bck_create(args) if args.action == "create" else _bck_load(args)
 
 
 def _print_use(report: UseReport, name: str, ssh_dir: Path) -> int:
@@ -886,8 +1084,8 @@ def _run(args: argparse.Namespace) -> int:
         return _crypt_lock(args)
     if args.command == "where":
         return _where(args)
-    if args.command == "wallet":
-        return _wallet(args)
+    if args.command in {"bck-up", "wallet"}:
+        return _bck(args)
     if args.command == "use":
         return _use(args)
     if args.command in CRYPT_COMMANDS:

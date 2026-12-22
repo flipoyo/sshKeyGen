@@ -1,4 +1,4 @@
-"""The wallet connector (AdditionalSpecs 2.4, WC1): copy the sealed files to and from a password manager.
+"""The wallet adapter (AdditionalSpecs 2.4, A3): keep one sealed archive in a password manager and read an attachment of any item.
 
 Only Bitwarden's ``bw`` is supported. The sealed files are already encrypted; the wallet only keeps
 copies. No password, session value or file byte is put in an argument, a message or a log (S12).
@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from .cleanup.report import safe_text
-from .keygen import CRYPT_INFO, KeyGen, KeyGenError, inside_git_worktree
+from .keygen import KeyGenError
+
+__all__ = ["ENTRY_NAME", "WALLETS", "BitwardenAdapter", "WalletAdapter", "WalletError", "get_adapter"]
 
 WALLETS: tuple[str, ...] = ("bitwarden",)
 ENTRY_NAME: str = "genkey sealed files"
@@ -29,6 +31,8 @@ class WalletError(KeyGenError):
 
 @runtime_checkable
 class WalletAdapter(Protocol):
+    """What a password manager must offer: one entry, attachments by name, and any item's attachment by stdout."""
+
     name: str
 
     def available(self) -> bool: ...
@@ -36,6 +40,10 @@ class WalletAdapter(Protocol):
     def push(self, name: str, data: bytes) -> None: ...
 
     def pull(self, name: str) -> bytes: ...
+
+    def names(self) -> list[str]: ...
+
+    def read_attachment(self, item: str, name: str | None = None) -> bytearray: ...
 
 
 def _check_name(name: str) -> str:
@@ -55,10 +63,24 @@ class BitwardenAdapter:
 
     def __init__(self, runner: Callable[..., Any] = subprocess.run,
                  which: Callable[[str], str | None] = shutil.which,
-                 environ: Mapping[str, str] | None = None) -> None:
+                 environ: Mapping[str, str] | None = None,
+                 resolve: Callable[[str], str] = os.path.realpath, home: Path | None = None) -> None:
         self._runner = runner
         self._which = which
         self._environ = environ
+        self._resolve = resolve
+        self._home = home
+
+    def is_snap(self) -> bool:
+        """True when ``bw`` resolves to a snap: a path under /snap/, or a file named snap or snapd."""
+        try:
+            found = self._which("bw")
+            if found is None:
+                return False
+            real = str(self._resolve(found))
+        except Exception:  # noqa: BLE001 - a seam that fails is not a snap
+            return False
+        return real.startswith("/snap/") or Path(real).name in ("snap", "snapd")
 
     # --- the one place that runs bw -----------------------------------------------------------
 
@@ -110,18 +132,27 @@ class BitwardenAdapter:
             raise WalletError("bw failed: the entry was not created")
         return made
 
+    def _temp(self) -> Path:
+        """A fresh 0700 folder (mkdtemp); for a snap bw under ~/snap/bw/common, the only folder it sees."""
+        if self.is_snap():
+            base = (self._home if self._home is not None else Path.home()) / "snap" / "bw" / "common"
+            if not base.is_dir():
+                raise WalletError("the snap bw has no ~/snap/bw/common folder: run bw once, then try again")
+            return Path(tempfile.mkdtemp(prefix="genkey-wallet-", dir=str(base.absolute())))
+        return Path(tempfile.mkdtemp(prefix="genkey-wallet-"))
+
     @staticmethod
-    def _temp() -> Path:
-        return Path(tempfile.mkdtemp(prefix="genkey-wallet-"))  # mkdtemp: 0700
+    def _nothing() -> WalletError:
+        return WalletError("bw wrote nothing: it exited without error but no file was made; "
+                           "a snap bw only sees ~/snap/bw/common")
 
     def push(self, name: str, data: bytes) -> None:
+        """Upload the attachment first, delete the old one(s) only after it is read back."""
         _check_name(name)
         entry = self._find(create=True)
         assert entry is not None
         item_id = str(entry["id"])
-        for att in entry.get("attachments") or []:
-            if att.get("fileName") == name:
-                self._bw("delete", "attachment", str(att["id"]), "--itemid", item_id)
+        old = {str(a.get("id")) for a in entry.get("attachments") or [] if a.get("fileName") == name}
         folder = self._temp()
         try:
             tmp = folder / name
@@ -132,11 +163,21 @@ class BitwardenAdapter:
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         current = self._json("get", "item", item_id)
+        attachments = current.get("attachments") if isinstance(current, dict) else None
+        if not any(a.get("fileName") == name and str(a.get("id")) not in old for a in attachments or []):
+            raise self._nothing()
+        for att_id in sorted(old):
+            try:
+                self._bw("delete", "attachment", att_id, "--itemid", item_id)
+            except WalletError as exc:
+                raise WalletError(f"uploaded {name}, but the old copy was not removed: {exc}") from None
+        current = self._json("get", "item", item_id)  # again: the deletions changed its attachments
         if isinstance(current, dict):
             current["notes"] = _notes()
             self._bw("edit", "item", item_id, stdin=self._encode(current))
 
     def pull(self, name: str) -> bytes:
+        """The bytes of attachment ``name`` of the entry, through a 0600 file of a fresh 0700 folder."""
         _check_name(name)
         entry = self._find(create=False)
         if entry is None:
@@ -150,51 +191,47 @@ class BitwardenAdapter:
             tmp = folder / "sealed"
             self._bw("get", "attachment", str(att["id"]), "--itemid", item_id, "--output", str(tmp))
             if not tmp.is_file():
-                raise WalletError(f"the wallet holds no {name}")
+                raise self._nothing()
             return tmp.read_bytes()
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def names(self) -> list[str]:
+        """The attachment names of the entry, sorted; empty when the entry is absent."""
+        entry = self._find(create=False)
+        if entry is None:
+            return []
+        return sorted(str(a.get("fileName")) for a in entry.get("attachments") or [] if a.get("fileName"))
+
+    def read_attachment(self, item: str, name: str | None = None) -> bytearray:
+        """The one attachment of any item, from ``bw``'s stdout into a bytearray: no file, no folder."""
+        items = self._json("list", "items", "--search", item) or []
+        same = [i for i in items if isinstance(i, dict) and i.get("name") == item]
+        if len(same) > 1:
+            raise WalletError(f"several wallet items are named {safe_text(item)}: keep one")
+        if not same:
+            raise WalletError(f"the wallet holds no item {safe_text(item)}")
+        found = same[0]
+        atts = [a for a in found.get("attachments") or [] if a.get("fileName")]
+        files = [str(a["fileName"]) for a in atts]
+        if not files:
+            raise WalletError(f"item {safe_text(item)} holds no attachment")
+        if name is None:
+            if len(files) > 1:
+                raise WalletError(f"item {safe_text(item)} holds several attachments ({', '.join(sorted(files))}): "
+                                  "choose one with --attachment")
+            name = files[0]
+        elif name not in files:
+            raise WalletError(f"item {safe_text(item)} holds no attachment {safe_text(name)}")
+        att = next(a for a in atts if a["fileName"] == name)  # its id: a name may match by substring in bw
+        raw = self._bw("get", "attachment", str(att["id"]), "--itemid", str(found["id"]), "--raw")
+        buf = bytearray(raw)
+        del raw
+        return buf
+
 
 def get_adapter(name: str) -> WalletAdapter:
+    """The adapter of a wallet named in ``WALLETS``; any other name is a ``WalletError``."""
     if name not in WALLETS:
         raise WalletError(f"unknown wallet {name}: use one of {', '.join(WALLETS)}")
     return BitwardenAdapter()
-
-
-def push_sealed(kg: KeyGen, adapter: WalletAdapter, directory: Path | None = None) -> list[str]:
-    """Copy every sealed file (ukey or crypt, never a .bak) of the store folder to the wallet; the names pushed."""
-    files = sorted((f for f in kg.store_files(directory) if f.kind in ("ukey", "crypt")), key=lambda f: f.path.name)
-    if not files:
-        raise WalletError("no sealed file to copy: nothing is pushed. Make the first with: genkey create --email EMAIL --universal")
-    for f in files:
-        adapter.push(f.path.name, f.path.read_bytes())
-    return [f.path.name for f in files]
-
-
-def pull_sealed(kg: KeyGen, adapter: WalletAdapter, directory: Path | None = None) -> list[tuple[str, bool]]:
-    """Fetch the user's own sealed files, check each opens, then write it (old one kept as .bak)."""
-    own = kg.universal_path()
-    base = Path(directory) if directory is not None else own.parent
-    if inside_git_worktree(base):
-        raise WalletError(f"refusing to write a sealed file inside a git work tree: {base}")
-    done: list[tuple[str, bool]] = []
-    for target, required in ((base / own.name, True), (base / kg.crypt_path().name, False)):
-        name = target.name
-        try:
-            data = adapter.pull(name)
-        except WalletError as exc:
-            if required or not str(exc).startswith("the wallet holds no "):
-                raise
-            continue
-        try:
-            if required:
-                kg.universal_open(data)
-            else:
-                kg._open(CRYPT_INFO, data, "crypt store")
-        except KeyGenError:
-            raise WalletError(f"{name} from the wallet does not open with this e-mail and master password: nothing replaced") from None
-        replaced = target.exists()
-        KeyGen._write_store(target, data)
-        done.append((name, replaced))
-    return done

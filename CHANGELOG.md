@@ -3,6 +3,38 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.0.0
+
+This release breaks the 1.4.0 wallet layout. What breaks: a wallet written by 1.4.0 (two loose
+attachments, `<uid>.ukey` and `<uid>.crypt.ukey`, on the entry `genkey sealed files`) is no longer
+read by `wallet pull` or `bck-up load`. What to do: the first real `wallet push` of 1.4.0 failed with
+the snap `bw` and wrote nothing, so there is nothing to convert; run `genkey bck-up create` once.
+
+- New command `genkey bck-up create --email EMAIL [--email EMAIL2 ...] [--pseudo P] [--out PATH |
+  --to-wallet [NAME]]`: it seals every sealed file of the store (`<uid>.ukey`, `<uid>.crypt.ukey`,
+  never a `.bak`, never a plain key or `~/.ssh/config`) into one archive `<pseudo>.bck.ukey`, sealed
+  again under your master password, and writes it to a file or to your wallet. It asks the master
+  password once, opens your UniversalKey before it makes anything, and a file of a second identity is
+  packed only if another `--email` opens it. `genkey bck-up load --email EMAIL (PATH | --from-wallet
+  [NAME] [--pseudo P]) [--force]` opens the archive, checks the whole of it, then writes the files
+  (0600, atomic, never inside a git work tree) and ends as `genkey where` does.
+- `genkey wallet push` and `genkey wallet pull` are now the short forms of `bck-up create --to-wallet`
+  and `bck-up load --from-wallet`. `wallet push` now asks the master password (give `--email`).
+  `wallet pull` now refuses a file that differs from the one already there, unless you give
+  `--force`, which keeps the old one as `.bak`.
+- The archive is sealed under a new purpose, `gk/backup/v1` (frozen like the others), in a new
+  variable-size blob (`GKB1`); it never opens as a UniversalKey or a crypt store. New
+  `KeyGen.blob_seal` and `blob_open`, new module `sshKeyGen.archive` (`pack_store`, `unpack_store`,
+  `archive_info`, `check_pseudo`, `default_pseudo`, `archive_name`, `ArchiveError`).
+- The snap `bw` works: a snap sees only `~/snap/bw/common`, so its temporary folder is made there.
+  A push uploads the new attachment first and deletes the old one only after the upload is read
+  back, so a failed upload loses nothing; a `bw` that exits 0 and wrote nothing is named as such.
+  `BitwardenAdapter` gains `names()`, `read_attachment()` and `is_snap()`; `push_sealed` and
+  `pull_sealed` are removed.
+- Card 03 is rewritten for `bck-up`. AdditionalSpecs 2.4 and rules S12 to S14 hold the contract.
+- Coming in the next release (not in 2.0.0): `crypt-add --from-wallet`, `crypt-unlock --remain`,
+  `crypt-run` and `genkey identity list`.
+
 ## 1.4.0
 
 - New command `genkey wallet push` and `genkey wallet pull --email EMAIL` (`--wallet NAME`,

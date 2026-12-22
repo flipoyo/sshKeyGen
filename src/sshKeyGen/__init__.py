@@ -11,10 +11,24 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
   the local memory clean-up of ``genkey local-memory-clean-up`` (package ``sshKeyGen.cleanup``).
 """
 
+from sshKeyGen.archive import (
+    ARCHIVE_SUFFIX,
+    ArchiveError,
+    ArchiveInfo,
+    archive_info,
+    archive_name,
+    check_pseudo,
+    default_pseudo,
+    pack_store,
+    unpack_store,
+)
 from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv, clean_up, explore
 from sshKeyGen.gitcrypt import GitCrypt, GitCryptError, LockReport
 from sshKeyGen.hosts import HostEntry, read_host
 from sshKeyGen.keygen import (
+    BACKUP_INFO,
+    BLOB_MAGIC,
+    BLOB_MAX,
     CRYPT_INFO,
     KeyGen,
     KeyGenError,
@@ -39,16 +53,20 @@ try:  # the wallet adapters import keygen, never the reverse; absent only in a t
         WalletAdapter,
         WalletError,
         get_adapter,
-        pull_sealed,
-        push_sealed,
     )
 except ImportError:  # pragma: no cover
     pass
 
 __all__ = [
+    "ARCHIVE_SUFFIX",
+    "BACKUP_INFO",
+    "BLOB_MAGIC",
+    "BLOB_MAX",
     "CRYPT_INFO",
     "ENTRY_NAME",
     "WALLETS",
+    "ArchiveError",
+    "ArchiveInfo",
     "BitwardenAdapter",
     "CleanCancelled",
     "CleanItem",
@@ -69,15 +87,19 @@ __all__ = [
     "WalletAdapter",
     "WalletError",
     "__version__",
+    "archive_info",
+    "archive_name",
     "check_key_passphrase",
     "check_not_master_password",
     "check_password",
+    "check_pseudo",
     "clean_up",
+    "default_pseudo",
     "derive",
     "explore",
     "get_adapter",
     "key_name",
-    "pull_sealed",
-    "push_sealed",
+    "pack_store",
     "read_host",
+    "unpack_store",
 ]

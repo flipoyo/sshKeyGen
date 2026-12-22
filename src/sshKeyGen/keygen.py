@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "1.4.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "2.0.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -69,6 +69,12 @@ UNIVERSAL_KEY_INFO = b"atCGS/glyph/v1"
 PASSPHRASE_INFO = b"gk/passphrase/v1"
 CRYPT_INFO = b"gk/crypt/v1"  # the crypt store's own seal key: it never opens as a UniversalKey
 CRYPT_SUFFIX = ".crypt.ukey"
+# The archive of every sealed file (A1, D1): sealed with ``KeyGen.blob_seal``, a variable-size blob that never
+# opens as a UniversalKey (magic CGSG) or the crypt store, and they never open as it. Frozen forever (section 5).
+BACKUP_INFO = b"gk/backup/v1"
+BLOB_MAGIC = b"GKB1"
+BLOB_MAX = 256 * 1024 * 1024  # most bytes of one sealed blob; more is refused
+_BLOB_LENGTH = struct.Struct(">Q")
 
 # --- UniversalKey layout, atCGS's (atcgs/glyph.py): the file's length names its level ---
 UNIVERSAL_KEY_BYTES = 8192  # level 0
@@ -79,6 +85,7 @@ NONCE, TAG = 12, 16
 HEADER = len(MAGIC) + 1 + NONCE
 PLAINTEXT = UNIVERSAL_KEY_BYTES - HEADER - TAG  # level 0
 _LENGTH = struct.Struct(">I")
+_BLOB_HEADER = len(BLOB_MAGIC) + NONCE + _BLOB_LENGTH.size  # 24 bytes: magic, nonce, length (a blob's associated data)
 
 MIN_PASSWORD = 16  # S3: the UniversalKey master password
 MIN_KEY_PASSPHRASE = 8  # S9: a passphrase a person types for a key file
@@ -790,6 +797,41 @@ class KeyGen:
         """Open a UniversalKey of any level; a wrong password or a single changed bit is refused."""
         payload = self._open(UNIVERSAL_KEY_INFO, sealed, "UniversalKey")
         return [SshKey(e["repo"], e["role"], e["private"]) for e in json.loads(payload)]
+
+    def blob_seal(self, info: bytes, payload: bytes) -> bytes:
+        """Seal ``payload`` of any size under ``HKDF(IDSEED, info)`` (A1); a fresh nonce each time.
+
+        Layout, no padding: ``GKB1`` (4 bytes), a random 12-byte nonce, the payload's length as an 8-byte
+        big-endian integer, then the ChaCha20-Poly1305 ciphertext and its 16-byte tag; the first 24 bytes
+        are the associated data. ``KeyGenError`` for an empty ``info`` or a payload above ``BLOB_MAX``.
+        """
+        if not info:
+            raise KeyGenError("a sealed blob needs a purpose (info)")
+        if len(payload) > BLOB_MAX:
+            raise KeyGenError(f"a sealed blob holds at most {BLOB_MAX} bytes")
+        nonce = os.urandom(NONCE)
+        header = BLOB_MAGIC + nonce + _BLOB_LENGTH.pack(len(payload))
+        return header + ChaCha20Poly1305(self._hkdf(info)).encrypt(nonce, bytes(payload), header)
+
+    def blob_open(self, info: bytes, sealed: bytes) -> bytes:
+        """Open a blob made by ``blob_seal`` under the same ``info``.
+
+        ``UniversalKeyError("sealed blob does not open")`` for every failure (a wrong password, a changed
+        bit, another ``info``, a short or odd blob): the same text for each cause (S8). The magic and the
+        exact size are checked before anything is decrypted.
+        """
+        refusal = UniversalKeyError("sealed blob does not open")
+        if not info or len(sealed) < _BLOB_HEADER + TAG or sealed[:len(BLOB_MAGIC)] != BLOB_MAGIC:
+            raise refusal
+        (length,) = _BLOB_LENGTH.unpack_from(sealed, len(BLOB_MAGIC) + NONCE)
+        if length > BLOB_MAX or len(sealed) != _BLOB_HEADER + length + TAG:
+            raise refusal
+        header = sealed[:_BLOB_HEADER]
+        try:
+            return ChaCha20Poly1305(self._hkdf(info)).decrypt(header[len(BLOB_MAGIC):len(BLOB_MAGIC) + NONCE],
+                                                              sealed[_BLOB_HEADER:], header)
+        except InvalidTag:
+            raise refusal from None
 
     def universal_keys(self, path: str | Path | None = None) -> list[SshKey]:
         target = Path(path) if path else self.universal_path()
