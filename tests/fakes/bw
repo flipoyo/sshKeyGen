@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""A fictitious Bitwarden command-line tool for the tests of sshKeyGen: a JSON file is its vault.
+
+State: ``$FAKE_BW_STATE/vault.json`` (the test sets the variable, never the real home); every call is
+appended to ``$FAKE_BW_STATE/calls.log`` (the arguments only, never a file byte). Standard library only.
+
+Commands (after the usual ``--nointeraction``): status, encode, list items [--search S], get item ID,
+create item B64JSON, create attachment --file F --itemid ID, get attachment ID --itemid ID (--raw |
+--output PATH), delete item ID [--permanent], delete attachment ID --itemid ID.
+
+Locked: with no ``BW_SESSION`` in the environment, ``status`` says locked and every other command fails
+with ``Vault is locked.`` (exit 1), as bw does.
+
+Snap mode: when this file is reached through a name or folder ``snap`` (or FAKE_BW_SNAP=1), the tool sees
+only ``~/snap/bw/common/``: a file named elsewhere gives exit 0 and no data, as the real snap does.
+"""
+
+import base64
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+STATE = Path(os.environ.get("FAKE_BW_STATE", "")) if os.environ.get("FAKE_BW_STATE") else None
+
+
+def is_snap() -> bool:
+    if os.environ.get("FAKE_BW_SNAP") == "1":
+        return True
+    real = Path(os.path.realpath(sys.argv[0]))
+    return real.name == "snap" or "snap" in real.parts
+
+
+def fail(message: str, code: int = 1):
+    sys.stderr.write(message + "\n")
+    sys.exit(code)
+
+
+def sees(path: Path) -> bool:
+    """False for a snap tool outside ~/snap/bw/common."""
+    if not is_snap():
+        return True
+    common = Path(os.environ.get("HOME", "/nonexistent")) / "snap" / "bw" / "common"
+    try:
+        Path(os.path.realpath(path)).relative_to(os.path.realpath(common))
+    except ValueError:
+        return False
+    return True
+
+
+def load() -> dict:
+    path = STATE / "vault.json"
+    return json.loads(path.read_text()) if path.exists() else {"items": {}, "data": {}}
+
+
+def save(vault: dict) -> None:
+    tmp = STATE / "vault.json.tmp"
+    tmp.write_text(json.dumps(vault))
+    os.replace(tmp, STATE / "vault.json")
+
+
+def option(args: list[str], name: str):
+    if name in args:
+        i = args.index(name)
+        if i + 1 >= len(args):
+            fail(f"error: option {name} needs a value")
+        return args[i + 1]
+    return None
+
+
+def out(obj) -> None:
+    sys.stdout.write(json.dumps(obj))
+    sys.stdout.flush()
+
+
+def main(argv: list[str]) -> None:
+    if STATE is None:
+        fail("fake bw: FAKE_BW_STATE is not set")
+    STATE.mkdir(parents=True, exist_ok=True)
+    args = [a for a in argv if a != "--nointeraction"]
+    with open(STATE / "calls.log", "a") as log:
+        log.write(" ".join(a if len(a) < 60 else a[:20] + "..." for a in args) + "\n")
+    locked = not os.environ.get("BW_SESSION")
+    if args[:1] == ["status"]:
+        out({"serverUrl": None, "status": "locked" if locked else "unlocked"})
+        return
+    if locked:
+        fail("Vault is locked.")
+    if args[:1] == ["encode"]:
+        sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())
+        return
+    vault = load()
+    items, data = vault["items"], vault["data"]
+    verb, what = (args + ["", ""])[:2]
+    rest = args[2:]
+    if (verb, what) == ("list", "items"):
+        needle = (option(rest, "--search") or "").lower()
+        out([i for i in items.values() if needle in i["name"].lower()])
+    elif (verb, what) == ("get", "item"):
+        if not rest or rest[0] not in items:
+            fail("Not found.")
+        out(items[rest[0]])
+    elif (verb, what) == ("create", "item"):
+        encoded = rest[0] if rest else sys.stdin.read().strip()  # bw reads stdin when no argument is given
+        item = json.loads(base64.b64decode(encoded))
+        item["id"] = str(uuid.uuid4())
+        item["attachments"] = []
+        items[item["id"]] = item
+        save(vault)
+        out(item)
+    elif (verb, what) == ("create", "attachment"):
+        file, item_id = option(rest, "--file"), option(rest, "--itemid")
+        if item_id not in items:
+            fail("Not found.")
+        if file is None or not Path(file).is_file():
+            fail("Not found.")
+        if not sees(Path(file)):
+            return  # the snap cannot read this path: exit 0, nothing attached
+        att = {"id": uuid.uuid4().hex[:12], "fileName": Path(file).name, "size": str(Path(file).stat().st_size)}
+        items[item_id]["attachments"].append(att)
+        data[att["id"]] = base64.b64encode(Path(file).read_bytes()).decode()
+        save(vault)
+        out(items[item_id])
+    elif (verb, what) == ("get", "attachment"):
+        key, item_id = rest[0] if rest else "", option(rest, "--itemid")
+        if item_id not in items:
+            fail("Not found.")
+        att = next((a for a in items[item_id]["attachments"] if key in (a["id"], a["fileName"])), None)
+        if att is None:
+            fail("Attachment not found.")
+        raw = base64.b64decode(data[att["id"]])
+        if "--raw" in rest:
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+            return
+        target = option(rest, "--output")
+        path = Path(target) if target else Path.cwd() / att["fileName"]
+        if not sees(path.parent if target else path):
+            return  # a snap writes nothing outside its common folder, and does not say so
+        path.write_bytes(raw)
+        sys.stdout.write(f"Saved {path}\n")
+    elif (verb, what) == ("delete", "item"):
+        if not rest or rest[0] not in items:
+            fail("Not found.")
+        for a in items.pop(rest[0])["attachments"]:
+            data.pop(a["id"], None)
+        save(vault)
+    elif (verb, what) == ("delete", "attachment"):
+        item_id = option(rest, "--itemid")
+        if item_id not in items:
+            fail("Not found.")
+        items[item_id]["attachments"] = [a for a in items[item_id]["attachments"] if a["id"] != rest[0]]
+        data.pop(rest[0], None)
+        save(vault)
+    else:
+        fail(f"fake bw: unknown command {' '.join(args[:2])}")
+
+
+main(sys.argv[1:])

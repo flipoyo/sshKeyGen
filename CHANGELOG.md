@@ -24,6 +24,7 @@ Nothing breaks: every command of 2.0.1 keeps its options and its output, except 
   A fallback timer closes it if genkey is killed, and ends when the repository is closed again.
 - New `genkey identity list [--email EMAIL ...]`: read-only; for each e-mail you give, by rank, its keys
   and its crypt repositories, and `<uid>.ukey  belongs to another identity` for each file none opens.
+- The wallet commands are tested end to end against a fictitious `bw` (`tests/fakes/bw`, plain and snap), with a real git-crypt in a temporary repository for `crypt-add --from-wallet` and `crypt-run`; no test touches a real vault or starts a real timer. What the fake assumes about the real `bw` is written in AdditionalSpecs 2.4.
 - New rule S15 (no printed line pairs an e-mail with a uid), S13 (a repository is closed by default) and
   S14 (a git-crypt key from the wallet never rests on a filesystem). New `docs/secrets.md` says what is
   and is not guaranteed; card 05 follows. New modules `sshKeyGen.secret` and `sshKeyGen.identity`;
