@@ -26,6 +26,15 @@ def isolated(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def private_temp_folder(tmp_path, monkeypatch):
+    """The system temp folder of a test is its own: a parallel run or worktree cannot add a ``genkey-*`` folder to it."""
+    folder = tmp_path / "systmp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))  # restored by monkeypatch
+    return folder
+
+
+@pytest.fixture(autouse=True)
 def harmless_relock_scheduler(request, monkeypatch):
     """No test starts a real ``systemd-run`` timer, ``systemctl`` call or detached helper.
 

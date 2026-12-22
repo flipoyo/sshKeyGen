@@ -3,6 +3,34 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.2.0
+
+Nothing breaks: no command, option or exported name is removed, no file an older release wrote becomes
+unreadable, and a `Host` block that is outside genkey's marks is never touched.
+
+- New sealed file `~/.cgs/.ukey/<uid>.id.ukey`, the index: for each key of the UniversalKey it keeps the
+  `Host` block that makes ssh use it (alias, address, port, login, the machine it was made for). It is
+  sealed under its own purpose `gk/index/v1`, holds addresses so it is never printed, and is never needed to
+  open a key. `create --universal` and `make-universal` record the block in the same run; a failing index
+  warns and the key and config stand.
+- New `genkey deploy --email EMAIL [--host H] [--name NAME ...] [--dry-run]`: on another machine it writes the
+  keys recorded for this host (its short host name by default, printed first) and their blocks into genkey's
+  marked part of `~/.ssh/config` (`# >>> genkey >>>` ... `# <<< genkey <<<`, backup `config.bak`). It never
+  overwrites a different key file, refuses to write inside a git work tree, warns that it puts keys on disk,
+  and says `no record` for a key it cannot place. `--dry-run` writes nothing. `bck-up load --deploy` and
+  `wallet pull --deploy` run it right after a restore, with one master password.
+- New `genkey adopt --email EMAIL [--name NAME ...]`: records, for keys made before the index, the blocks
+  already in `~/.ssh/config`; it changes no block and no key file.
+- One key, one name: the UniversalKey now refuses a key it already holds under another name, and says which.
+  A file that already holds one key twice still opens.
+- New blocks that genkey writes (`create`, `export`, `make-universal`) go into its marked part of
+  `~/.ssh/config`; blocks already written outside the marks stay where they are. A `Host` of the same alias
+  outside the marks is never changed.
+- The archive, the wallet round trip, `genkey where` (kind `id`), `identity list` and the clean-up know the new
+  file. Card 03 gains a step to set up a new host; `docs/concepts.md` explains the index. New modules
+  `sshKeyGen.index`, `sshKeyGen.sshconfig` and `sshKeyGen.deploy`. AdditionalSpecs 2.5 and rules S16 and S17 hold
+  the contract. `--level` (a label per server key) comes in the next release.
+
 ## 2.1.0
 
 Nothing breaks: every command of 2.0.1 keeps its options and its output, except the stderr warning of

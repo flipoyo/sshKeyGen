@@ -344,6 +344,11 @@ def test_simple_key_asks_only_the_key_passphrase_and_writes_no_universal_key(cli
 
 # --- the ssh config is written for you, and the public key is handed over on stderr ---------------------------
 
+def marked(block: str) -> str:
+    """A new block lands in genkey's marked part of the config (D5), nowhere else."""
+    return f"# >>> genkey >>>\n{block}# <<< genkey <<<\n"
+
+
 def test_create_writes_the_ssh_config_and_prints_the_public_key_on_stderr(cli_env, isolated):
     result = run_cli(["--email", "me@x.org", "--git-provider", "github", "--host", "laptop", "--no-agent"],
                      cli_env, KEY_PASSPHRASE)
@@ -351,7 +356,7 @@ def test_create_writes_the_ssh_config_and_prints_the_public_key_on_stderr(cli_en
     ssh = isolated / ".ssh"
     config = ssh / "config"
     assert oct(config.stat().st_mode & 0o777) == "0o600"
-    assert config.read_text() == KeyGen.ssh_config("github", ssh / "id_ed25519_github_laptop")
+    assert config.read_text() == marked(KeyGen.ssh_config("github", ssh / "id_ed25519_github_laptop"))
     public_line = (ssh / "id_ed25519_github_laptop.pub").read_text().strip()
     assert public_line in result.stderr and public_line not in result.stdout
     assert "https://github.com/settings/keys" in result.stderr and "ssh -T git@github.com" in result.stderr
@@ -375,7 +380,7 @@ def test_a_config_with_other_hosts_gets_the_block_appended(cli_env, isolated):
     assert run_cli(["--email", "me@x.org", "--git-provider", "gitlab", "--no-agent"], cli_env,
                    KEY_PASSPHRASE).returncode == 0
     text = (ssh / "config").read_text()
-    assert text.startswith("Host myserver\n    User me\n\nHost gitlab.com\n")
+    assert text.startswith("Host myserver\n    User me\n\n# >>> genkey >>>\nHost gitlab.com\n")
     assert KeyGen.ssh_config_has_host(text, "gitlab.com") and KeyGen.ssh_config_has_host(text, "myserver")
 
 
@@ -429,7 +434,7 @@ def test_create_for_a_server_writes_its_config_and_says_how_to_install_the_key(c
     assert result.returncode == 0, result.stderr
     ssh = isolated / ".ssh"
     assert key_opens_with(ssh / "id_ed25519_htb1_zagros", KEY_PASSPHRASE)
-    assert (ssh / "config").read_text() == KeyGen.ssh_config("", ssh / "id_ed25519_htb1_zagros", "htb1", "me")
+    assert (ssh / "config").read_text() == marked(KeyGen.ssh_config("", ssh / "id_ed25519_htb1_zagros", "htb1", "me"))
     assert "ssh-copy-id -o PubkeyAuthentication=no -i" in result.stderr and "me@htb1" in result.stderr and "Then test:  ssh me@htb1" in result.stderr
 
 
@@ -717,7 +722,7 @@ def test_create_a_deploy_key_names_it_after_the_repository(cli_env, isolated):
     ssh = isolated / ".ssh"
     key = ssh / "id_ed25519_github_htb1_adminsys"
     assert key_opens_with(key, KEY_PASSPHRASE)
-    assert (ssh / "config").read_text() == KeyGen.ssh_config("github", key, repo="OWNER/adminSys")
+    assert (ssh / "config").read_text() == marked(KeyGen.ssh_config("github", key, repo="OWNER/adminSys"))
     assert "deploy key of OWNER/adminSys" in result.stderr
 
 

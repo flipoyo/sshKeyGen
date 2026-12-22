@@ -92,3 +92,14 @@ def test_ranks_of_known_and_missing(store):
 def test_no_missing_ranks_when_all_open(store):
     res = list_identities([("me@x.org", PW)])
     assert res.missing_ranks == () and res.known[0].rank == 1
+
+
+def test_an_index_is_never_another_identitys_file(store):
+    from sshKeyGen.index import UkeyIndex
+
+    a, b, _ = store
+    UkeyIndex().save(a)
+    UkeyIndex().save(b)
+    res = list_identities([("me@x.org", PW)])
+    assert not any(name.endswith(".id.ukey") for name in res.others)
+    assert res.others == tuple(sorted([f"{b.uid}.ukey", f"{store[2].uid}.ukey"]))

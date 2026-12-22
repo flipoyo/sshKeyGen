@@ -25,7 +25,7 @@ _SKIP_DIRS = {".cache", "node_modules", ".pixi"}
 _WALLET_EXACT = {".password-store", "keyrings"}
 _WALLET_FOLD = {"bitwarden", "1password", "proton pass", "protonpass"}
 _GITCRYPT_KEY = b"\x00GITCRYPTKEY"
-_NAME_SUFFIXES = (".ukey", ".ukey.bak", ".crypt.ukey")
+_NAME_SUFFIXES = (".ukey", ".ukey.bak", ".crypt.ukey", ".id.ukey", ".id.ukey.bak")
 _OPENSSH = b"-----BEGIN OPENSSH PRIVATE KEY-----"
 _PEM_SSH = tuple(b"-----BEGIN %s PRIVATE KEY-----" % alg for alg in (b"RSA", b"EC", b"DSA"))
 

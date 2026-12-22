@@ -22,6 +22,13 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                open the archive and write its files back, checked first
     genkey wallet push --email E [--email E2 ...] [--pseudo P]   short form of bck-up create --to-wallet
     genkey wallet pull --email E [--pseudo P] [--force]          short form of bck-up load --from-wallet
+    genkey deploy --email E [--host H] [--name NAME ...] [--dry-run] [--ssh-dir DIR]
+                                                               write to this machine's disk the keys recorded for HOST (default:
+                                                               this machine's short host name) and their Host blocks, in genkey's
+                                                               marked part of ~/.ssh/config; asks the master password once
+    genkey adopt --email E [--name NAME ...] [--ssh-dir DIR]   record the Host blocks of keys already in the UniversalKey,
+                                                               read from this machine's ~/.ssh/config (changes no block, no key file)
+    genkey bck-up load ... --deploy [--host H]                 then run deploy with the same master password (also wallet pull)
     genkey use NAME [--host ALIAS] [--no-test]                 make a Host of ~/.ssh/config use the key NAME, then test it
     genkey create --email me@x.org --server htb1 --hosts-file secrets/hosts.toml --host laptop
                                                                the Host block takes address, port and login from the inventory
@@ -101,7 +108,7 @@ from sshKeyGen.keygen import (
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", *CRYPT_COMMANDS}
+            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", "deploy", "adopt", *CRYPT_COMMANDS}
 DEFAULT_REMAIN, MAX_REMAIN, RUN_REMAIN = 5, 1440, 60  # minutes: crypt-unlock's default, the longest, crypt-run's fallback timer
 WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
 _BW_ABSENT = "bw (the Bitwarden command-line tool) was not found: install it, then run: bw login"
@@ -205,6 +212,21 @@ def _identity_module():
     return importlib.import_module("sshKeyGen.identity")
 
 
+def _deploy_module():
+    """The deploy module (H3), imported only when a Host record is read or written."""
+    return importlib.import_module("sshKeyGen.deploy")
+
+
+def _index_module():
+    """The index module (H1), imported only when a Host record is read or written."""
+    return importlib.import_module("sshKeyGen.index")
+
+
+def _sshconfig_module():
+    """The marked-part module of ~/.ssh/config (H2)."""
+    return importlib.import_module("sshKeyGen.sshconfig")
+
+
 def _now() -> datetime.datetime:
     """The local time (a test replaces it): the end time the warning of crypt-unlock shows."""
     return datetime.datetime.now()
@@ -306,6 +328,10 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument("--email", dest="emails", action="append", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
         sp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
         sp.add_argument("--force", action="store_true", help=force_help)
+        sp.add_argument("--deploy", action="store_true",
+                        help="after a load that succeeded, run genkey deploy with the same master password: it writes keys "
+                             "to this machine's disk")
+        sp.add_argument("--host", metavar="HOST", help="with --deploy: the machine to deploy for (default: this machine's short host name)")
 
     pick_help = ("with --from-wallet: take the items of this label, titled <TS>-<PSEUDO>.bck.ukey (default: the --email), "
                  "the newest unless --at")
@@ -354,6 +380,26 @@ def _parser() -> argparse.ArgumentParser:
                     help="the Host alias to change (default: told from the key name)")
     us.add_argument("--no-test", action="store_true", help="do not test the key with ssh -T afterwards")
     passphrase_choice(us)
+    dp = sub.add_parser("deploy", help="write to this machine's disk the keys recorded for a host, and their Host blocks "
+                        "(in genkey's part of ~/.ssh/config)",
+                        description="Write to this machine's disk the keys recorded for HOST (default: this machine's short host "
+                                    "name, printed first) plus each --name, and their Host blocks in genkey's marked part of "
+                                    "~/.ssh/config (the old file is kept as config.bak; a Host outside the marks is never changed). "
+                                    "This puts private keys on disk; to keep nothing on disk use genkey load. A key with no "
+                                    "record gets its file and a line asking for genkey adopt. The master password is asked once.")
+    common(dp)
+    dp.add_argument("--host", metavar="HOST", help="the machine to deploy for (default: this machine's short host name, printed first)")
+    dp.add_argument("--name", dest="names", action="append", default=[], metavar="NAME",
+                    help="also this key, whatever its host (repeatable)")
+    dp.add_argument("--dry-run", action="store_true", help="print what would be written; write nothing")
+    ad = sub.add_parser("adopt", help="record the Host blocks of keys already in the UniversalKey, read from ~/.ssh/config; "
+                        "changes no block and no key file",
+                        description="Record, for each key of the UniversalKey (or each --name), the Host block of ~/.ssh/config "
+                                    "whose IdentityFile names it, so that genkey deploy can rebuild it on another machine. "
+                                    "Prints 'recorded NAME (Host ALIAS)' or 'no block NAME'. Changes no block and no key file.")
+    common(ad)
+    ad.add_argument("--name", dest="names", action="append", default=[], metavar="NAME",
+                    help="only this key (repeatable; default: every key)")
     crypt_help = {
         "crypt-init": "git-crypt init in REPO, then keep its key under your master password",
         "crypt-add": "keep the key of a repository already unlocked (or, with --from-wallet, held by a wallet item)",
@@ -557,6 +603,8 @@ def _parse_archive(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
                 parser.error("give the archive PATH, or --from-wallet to take it from your wallet")
             if (args.pseudo or args.item or args.at) and not args.from_wallet:
                 parser.error("--pseudo, --item and --at go with --from-wallet")
+        if args.host is not None and not args.deploy:
+            parser.error("--host goes with --deploy")
         if args.item and (args.pseudo or args.at):
             parser.error("--item names one archive: do not add --pseudo or --at")
         if args.at and not re.fullmatch(r"[0-9TZ]{1,16}", args.at):
@@ -609,8 +657,10 @@ def _create(args: argparse.Namespace) -> int:
         KeyGen.add_to_agent(key)
         print("agent   : loaded")
     if path and (args.git_provider or args.server) and not args.no_config:
-        _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key,
-                address=args.address, port=args.port, fd=fd)
+        block = _config(args.git_provider, path, ssh_dir, args.server, args.user, args.deploy_key,
+                        address=args.address, port=args.port, fd=fd)
+        if kg is not None:
+            _record_host(kg, key.repo, block, machine=args.host, ssh_dir=ssh_dir)
     elif path and not (args.git_provider or args.server):
         try:
             print(f"\nSSH CONFIG (an example to adapt in {ssh_dir / 'config'})\n{KeyGen.ssh_config('', path)}")
@@ -662,23 +712,57 @@ def _offer_switch(alias: str, name: str, ssh_dir: Path, fd: int | None) -> None:
 
 
 def _config(platform: str, key_path: Path, ssh_dir: Path, server: str = "", user: str = "", repo: str = "",
-            *, address: str = "", port: int | None = None, fd: int | None = None) -> None:
+            *, address: str = "", port: int | None = None, fd: int | None = None) -> str | None:
+    """Put the key's ``Host`` block in genkey's marked part of the config (D5); the block written, or None.
+
+    A ``Host`` of the same alias outside the marks, or already in the part, is never changed (§2.1, S16): it is said,
+    with the ``genkey use`` command. A config inside a git work tree is never written: the block is printed.
+    """
+    sshconfig = _sshconfig_module()
     extra = {"address": address, "port": port} if address else {}  # without them, the call is 1.0.0's
+    config = ssh_dir / "config"
     try:
-        config, written = KeyGen.add_ssh_config(platform, key_path, ssh_dir / "config", server=server, user=user,
-                                                repo=repo, **extra)
+        block = KeyGen.ssh_config(platform, key_path, server, user, repo, **extra)  # checks every field before any write
+        host = KeyGen.config_host(platform, server, repo)
+        written = False
+        if not sshconfig.outside_part(config, host) and host not in sshconfig.read_part(config):
+            part = {**sshconfig.read_part(config), host: block}
+            if sshconfig.write_part(config, part) is None:
+                raise KeyGenError(f"{config} sits inside a git work tree, so genkey writes nothing there. "
+                                  f"Paste this block into your ssh config by hand:\n\n{block}")
+            written = True
     except KeyGenError as error:  # the key is already written: say why the config is not, and carry on
         print(f"config  : not written: {error}")
-        return
-    host = KeyGen.config_host(platform, server, repo)
+        return None
     if written:
         print(f"config  : {config} now sends {host} to this key")
-    else:
-        print(f"config  : {config} already has a 'Host {host}' entry; left unchanged.\n"
-              f"          To use this key there: genkey use {Path(key_path).name}")
-        if address:  # the address goes to the terminal, never into a file
-            print(f"          and its HostName line to {address}" + (f", its Port line to {port}" if port is not None else ""))
-        _offer_switch(host, key_path.name, ssh_dir, fd)
+        return block
+    print(f"config  : {config} already has a 'Host {host}' entry; left unchanged.\n"
+          f"          To use this key there: genkey use {Path(key_path).name}")
+    if address:  # the address goes to the terminal, never into a file
+        print(f"          and its HostName line to {address}" + (f", its Port line to {port}" if port is not None else ""))
+    _offer_switch(host, key_path.name, ssh_dir, fd)
+    return None
+
+
+def _record_host(kg: KeyGen, name: str, block: str | None, *, machine: str = "", ssh_dir: Path) -> None:
+    """Seal the key's Host block in the index, in the same run and with no line printed (H6).
+
+    ``block`` is the one just written; without it the block already in ``<ssh_dir>/config`` that names the key is
+    adopted, if there is one. The index is never needed to open a key: a failure here is said on stderr, the key
+    and its config stand, and ``genkey adopt`` records the block later.
+    """
+    try:
+        deploy, index = _deploy_module(), _index_module().UkeyIndex.open(kg)
+        before = index.hosts()
+        if block is not None:
+            deploy.record(kg, index, name, block, machine=machine)
+        else:
+            deploy.adopt(kg, index, names=[name], ssh_dir=ssh_dir)
+        if index.hosts() != before:
+            index.save(kg)
+    except KeyGenError as error:
+        print(f"genkey: the Host record was not saved ({safe_text(str(error))}): run genkey adopt later", file=sys.stderr)
 
 
 def _make_universal(args: argparse.Namespace) -> int:
@@ -702,6 +786,7 @@ def _make_universal(args: argparse.Namespace) -> int:
     platform = KeyGen.platform_of(key.repo)
     if platform:
         _offer_switch(PLATFORMS[platform][0], key.repo, ssh_dir, fd)
+    _record_host(kg, key.repo, None, ssh_dir=ssh_dir)  # the block of ~/.ssh/config that names this key, if any
     return 0
 
 
@@ -974,7 +1059,92 @@ def _bck_load(args: argparse.Namespace) -> int:
         shown = f"replaced; the old one is {safe_text(name)}.bak" if status.startswith("kept") else status
         print(f"unpacked {safe_text(name)} ({shown})")
     print(f"made {info.made}")
-    return _where(argparse.Namespace(since=None))
+    code = _where(argparse.Namespace(since=None))
+    if args.deploy:  # the load succeeded: the same e-mail and master password, asked once
+        code = _deploy_run(kg, host=args.host, names=[], dry_run=False, ssh_dir=None) or code
+    return code
+
+
+def _ssh_dir(text: str | None) -> Path:
+    return Path(text).expanduser() if text else Path.home() / ".ssh"
+
+
+def _deploy_run(kg: KeyGen, *, host: str | None, names: list[str], dry_run: bool, ssh_dir: Path | None) -> int:
+    """``genkey deploy`` once the master password is known (H6): the plan first, then the writes, then the lines.
+
+    Names, aliases and statuses only: no address, e-mail or uid. The warning comes before anything is written.
+    """
+    deploy, index_module, sshconfig = _deploy_module(), _index_module(), _sshconfig_module()
+    if not kg.universal_path().exists():
+        raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
+    where = ssh_dir or Path.home() / ".ssh"
+    host = host or deploy.short_host()
+    index = index_module.UkeyIndex.open(kg)
+    before = index.hosts()
+    plan = deploy.deploy(kg, index, host=host, names=names, ssh_dir=where, dry_run=True)  # writes nothing: counts the keys
+    print(f"deploy for host {safe_text(host)}: {len(plan)} key(s)")
+    sys.stdout.flush()
+    if dry_run:
+        lines = plan
+    else:
+        print("warning: deploy writes keys to this machine's disk; to keep nothing on disk use genkey load", file=sys.stderr)
+        sys.stderr.flush()
+        lines = deploy.deploy(kg, index, host=host, names=names, ssh_dir=where)
+        if index.hosts() != before:  # a key gone from the UniversalKey leaves the index (D4)
+            index.save(kg)
+    for line in lines:
+        name = safe_text(line.name)
+        if line.status == "no record":
+            print(f"no record {name}: run genkey adopt on a machine that has it")
+        elif line.status == "no key":
+            print(f"no key {name}: not in the UniversalKey")
+        elif line.status == "kept":
+            print(f"{'would keep' if dry_run else 'kept'} {name}: {safe_text(line.detail)}")
+        elif line.status == "written" and dry_run:
+            print(f"would write {name}")
+        else:
+            print(f"{line.status} {name}")
+    if dry_run:
+        return 0
+    placed = sorted({line.alias for line in lines if line.status in {"written", "already there"} and line.alias})
+    if placed:
+        config = where / "config"
+        backup = " (the old one is config.bak)" if config.with_name("config.bak").exists() else ""
+        print(f"config: {len(sshconfig.read_part(config))} block(s) in genkey's part of ~/.ssh/config{backup}")
+        for alias in placed:
+            print(f"test: ssh {safe_text(alias)}")
+    return 0
+
+
+def _deploy(args: argparse.Namespace) -> int:
+    master = _secret(MASTER_PROMPT, args.password_fd)
+    kg = KeyGen(args.email, master)
+    return _deploy_run(kg, host=args.host, names=args.names, dry_run=args.dry_run,
+                       ssh_dir=_ssh_dir(args.ssh_dir) if args.ssh_dir else None)
+
+
+def _adopt(args: argparse.Namespace) -> int:
+    """Record the Host blocks of keys the UniversalKey holds, from ``<ssh_dir>/config``: no block and no key file changes."""
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    if not kg.universal_path().exists():
+        raise KeyGenError(f"no UniversalKey for this e-mail and master password: {kg.universal_path()} does not exist")
+    index = _index_module().UkeyIndex.open(kg)
+    before = index.hosts()
+    lines = _deploy_module().adopt(kg, index, names=args.names, ssh_dir=_ssh_dir(args.ssh_dir))
+    if index.hosts() != before:
+        index.save(kg)
+    for line in lines:
+        name = safe_text(line.name)
+        if line.status == "recorded":
+            print(f"recorded {name} (Host {safe_text(line.alias)})")
+        elif line.status == "no block":
+            print(f"no block {name}")
+        elif line.status == "no key":
+            print(f"no key {name}: not in the UniversalKey")
+        else:
+            print(f"{line.status} {name}")
+    print(f"adopt: {sum(1 for line in lines if line.status == 'recorded')} recorded")
+    return 0
 
 
 def _bck(args: argparse.Namespace) -> int:
@@ -1338,6 +1508,10 @@ def _run(args: argparse.Namespace) -> int:
         return _make_universal(args)
     if args.command == "crypt-lock":
         return _crypt_lock(args)
+    if args.command == "deploy":
+        return _deploy(args)
+    if args.command == "adopt":
+        return _adopt(args)
     if args.command == "where":
         return _where(args)
     if args.command in {"bck-up", "wallet"}:

@@ -90,6 +90,18 @@ working. A mode based on GPG, which leaves no key on the host, is a later reques
 | The ssh keys in the agent | yes | until their lifetime ends | `ssh-add -D` |
 | A temporary key file | never | never | nothing to remove |
 
+## The index of Host blocks
+
+Next to the keys, genkey seals one more file, `~/.cgs/.ukey/<uid>.id.ukey`: the index. It records, for each key, the
+`Host` block that makes ssh use it (alias, address, port, login). It is sealed like the others, and it holds addresses,
+so it is never printed. It is never needed to open a key: lose it and your keys still open, only `deploy` has nothing to write.
+
+- **One key, one name.** The UniversalKey refuses a key it already holds under another name, and says which.
+- `genkey adopt` records the blocks of keys made before the index. `genkey deploy` rebuilds this host's keys and blocks from it.
+- genkey writes `~/.ssh/config` only between its two marks (`# >>> genkey >>>`, `# <<< genkey <<<`), after a backup `config.bak`.
+  A `Host` you wrote outside them is never changed. Inside a git folder, genkey prints the blocks instead.
+- `deploy` puts keys on the disk. On a machine you do not own, use `genkey load`: memory only.
+
 ## The levels of a UniversalKey
 
 The file is padded to a fixed size. The size is its level. A file grows when it is full and never

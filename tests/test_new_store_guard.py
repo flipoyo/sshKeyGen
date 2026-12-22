@@ -64,7 +64,7 @@ def test_under_password_fd_the_guard_refuses_and_writes_nothing(capsys, isolated
 def test_new_store_flag_skips_the_question(capsys, isolated, tmp_path, someone_else):
     code, _, err = run(capsys, [*CREATE, "--new-store"], PASSWORD, PASSPHRASE)
     assert code == 0, err
-    assert len(list((tmp_path / "ukeys").glob("*.ukey"))) == 2
+    assert len([p for p in (tmp_path / "ukeys").glob("*.ukey") if not p.name.endswith(".id.ukey")]) == 2
 
 
 def test_interactive_yes_goes_on_and_the_prompt_is_exact(capsys, isolated, tmp_path, someone_else, monkeypatch):
@@ -78,7 +78,7 @@ def test_interactive_yes_goes_on_and_the_prompt_is_exact(capsys, isolated, tmp_p
         warnings.simplefilter("ignore", RuntimeWarning)
         assert cli.main(CREATE) == 0
     assert asked == [PROMPT.format(directory=tmp_path / "ukeys")]
-    assert len(list((tmp_path / "ukeys").glob("*.ukey"))) == 2
+    assert len([p for p in (tmp_path / "ukeys").glob("*.ukey") if not p.name.endswith(".id.ukey")]) == 2
 
 
 @pytest.mark.parametrize("answer", ["", "n", "no", "maybe"])

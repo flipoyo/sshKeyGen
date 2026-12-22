@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "2.1.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "2.2.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -69,6 +69,8 @@ UNIVERSAL_KEY_INFO = b"atCGS/glyph/v1"
 PASSPHRASE_INFO = b"gk/passphrase/v1"
 CRYPT_INFO = b"gk/crypt/v1"  # the crypt store's own seal key: it never opens as a UniversalKey
 CRYPT_SUFFIX = ".crypt.ukey"
+INDEX_INFO = b"gk/index/v1"  # the index of Host records: sealed as a blob, it never opens as a keys file or a crypt store
+INDEX_SUFFIX = ".id.ukey"
 # The archive of every sealed file (A1, D1): sealed with ``KeyGen.blob_seal``, a variable-size blob that never
 # opens as a UniversalKey (magic CGSG) or the crypt store, and they never open as it. Frozen forever (section 5).
 BACKUP_INFO = b"gk/backup/v1"
@@ -292,6 +294,14 @@ class SshKey:
         return f"SshKey(repo={self.repo!r}, role={self.role!r})"
 
 
+def _fingerprint_or_none(key: SshKey) -> str | None:
+    """The key's fingerprint, or None when its private half is not an OpenSSH key (it then matches nothing)."""
+    try:
+        return key.fingerprint
+    except ValueError:
+        return None
+
+
 def check_address(address: str) -> str:
     """A server address that ssh can take: no space or control character, no quote, no leading dash."""
     if (not address or address.startswith("-") or '"' in address or "'" in address
@@ -369,7 +379,8 @@ _AGENT_ENV = "SSH_AUTH_SOCK"
 class StoreFile:
     """One sealed file of the store folder, read without any secret (``KeyGen.store_files``).
 
-    ``kind`` is ``"ukey"`` (a UniversalKey), ``"crypt"`` (the crypt store) or ``"bak"`` (a backup);
+    ``kind`` is ``"ukey"`` (a UniversalKey), ``"crypt"`` (the crypt store), ``"id"`` (the index of Host
+    records) or ``"bak"`` (a backup);
     ``size`` is in bytes, ``mode`` the permission bits (e.g. ``0o600``), ``mtime`` seconds since the epoch.
     """
 
@@ -846,6 +857,10 @@ class KeyGen:
         existing = self.universal_open(current) if current else []
         if any(k.repo == key.repo for k in existing):
             raise KeyGenError(f"the UniversalKey already holds a key named {key.repo}")
+        held = _fingerprint_or_none(key)
+        for other in existing:  # H4: one key, one name
+            if held is not None and _fingerprint_or_none(other) == held:
+                raise KeyGenError(f"the UniversalKey already holds this key as {other.repo}: one key, one name")
         sealed = self.universal_seal([*existing, key], min_level=self.universal_level(current) if current else 0)
         self._write_store(target, sealed)
         return target
@@ -860,6 +875,10 @@ class KeyGen:
             shutil.copyfile(target, backup)
             os.chmod(backup, 0o600)
         _write_private(target, sealed, replace=True)
+
+    def index_path(self) -> Path:
+        base = self._env.get(UNIVERSAL_KEY_DIR_ENV)
+        return (Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR) / f"{self.uid}{INDEX_SUFFIX}"
 
     # --- the crypt store: the git-crypt keys of the user's repositories (I1, S5, S10) ----------
 
@@ -910,8 +929,8 @@ class KeyGen:
     def store_files(directory: Path | None = None) -> list[StoreFile]:
         """The sealed files of ``~/.cgs/.ukey`` (or ``$ATCGS_UKEYS``, or ``directory``), sorted by name. No secret.
 
-        ``[]`` when the folder does not exist. Only ``*.ukey`` (kind ``ukey``), ``*.crypt.ukey`` (``crypt``)
-        and ``*.bak`` (``bak``) are listed; nothing is read but the files' metadata.
+        ``[]`` when the folder does not exist. Only ``*.ukey`` (kind ``ukey``), ``*.crypt.ukey`` (``crypt``),
+        ``*.id.ukey`` (``id``) and ``*.bak`` (``bak``) are listed; nothing is read but the files' metadata.
         """
         if directory is None:
             base = os.environ.get(UNIVERSAL_KEY_DIR_ENV)
@@ -923,6 +942,8 @@ class KeyGen:
         for path in sorted(directory.iterdir(), key=lambda p: p.name):
             if path.name.endswith(CRYPT_SUFFIX):
                 kind = "crypt"
+            elif path.name.endswith(INDEX_SUFFIX):
+                kind = "id"
             elif path.name.endswith(UNIVERSAL_KEY_SUFFIX):
                 kind = "ukey"
             elif path.name.endswith(".bak"):

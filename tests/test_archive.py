@@ -545,3 +545,65 @@ def test_the_archive_holds_no_plain_key_and_opens_nowhere_else(filled, store):
         filled.universal_open(sealed)
     with pytest.raises(KeyGenError):
         filled._open(b"gk/crypt/v1", sealed, "crypt store")
+
+
+# --- the index member (HostKeys H1): `<uid>.id.ukey` -----------------------------------------------
+
+def _with_index(kg):
+    from sshKeyGen.index import HostRecord, UkeyIndex
+
+    index = UkeyIndex()
+    index.record("id_ed25519_srv_box", HostRecord("box", "srv", "", None, "", "server"))
+    return index.save(kg)
+
+
+def test_pack_takes_the_owners_index(filled, store, tmp_path):
+    path = _with_index(filled)
+    sealed, names = pack_store(filled, store, pseudo="me")
+    assert f"{filled.uid}.id.ukey" in names and len(names) == 3
+    result = unpack_store(filled, sealed, tmp_path / "new")
+    assert (f"{filled.uid}.id.ukey", "written") in result
+    assert (tmp_path / "new" / path.name).read_bytes() == path.read_bytes()
+    assert archive_info(filled, sealed).files == tuple(names)
+
+
+def test_an_owners_index_that_does_not_open_is_refused(filled, store):
+    path = _with_index(filled)
+    data = bytearray(path.read_bytes())
+    data[40] ^= 1
+    path.write_bytes(bytes(data))
+    with pytest.raises(ArchiveError, match=r"\.id\.ukey does not open with this e-mail and master password: nothing made"):
+        pack_store(filled, store, pseudo="me")
+
+
+def test_another_identitys_index_needs_its_email(filled, other, store):
+    other.universal_add(SshKey("two", "r", "k2"))
+    _with_index(other)
+    with pytest.raises(ArchiveError, match=r"2 sealed file\(s\)"):
+        pack_store(filled, store, pseudo="me")
+    _, names = pack_store(filled, store, pseudo="me", others=[other])
+    assert f"{other.uid}.id.ukey" in names
+
+
+def test_an_index_is_not_taken_as_another_identitys_keys_file(filled, store):
+    _with_index(filled)
+    # the uid of the index is the main identity's, never `<uid>.id`
+    sealed, names = pack_store(filled, store, pseudo="me")
+    assert not any(n.startswith(f"{filled.uid}.id.ukey.") for n in names)
+    assert archive_info(filled, sealed).files.count(f"{filled.uid}.id.ukey") == 1
+
+
+def test_unpack_checks_the_owners_index_in_the_archive(filled, tmp_path):
+    filled.universal_add(SshKey("a", "r", "k"))
+    tar = make_tar([(good_member(filled), filled.universal_path().read_bytes()),
+                    (f"{filled.uid}.id.ukey", b"x" * 100)])
+    with pytest.raises(ArchiveError, match="does not open with this e-mail and master password: nothing written"):
+        unpack_store(filled, seal(filled, tar), tmp_path / "t")
+    assert not (tmp_path / "t").exists()
+
+
+def test_another_identitys_index_in_an_archive_is_only_size_checked(filled, tmp_path):
+    filled.universal_add(SshKey("a", "r", "k"))
+    tar = make_tar([(good_member(filled), filled.universal_path().read_bytes()), ("0123456789ab.id.ukey", b"opaque")])
+    result = unpack_store(filled, seal(filled, tar), tmp_path / "t")
+    assert dict(result)["0123456789ab.id.ukey"] == "written"

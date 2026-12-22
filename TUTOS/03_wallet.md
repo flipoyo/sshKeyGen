@@ -6,12 +6,13 @@
 **Who for.** Anyone who made a UniversalKey ([02](02_universal_key.md)).
 **You need.** Your master password in your head; Bitwarden with its `bw` tool (the snap or the official binary).
 **Time.** 2 minutes.
-**Result.** A wallet entry you can restore and check on a new machine.
+**Result.** A wallet entry you can restore, check and deploy on a new machine.
 
 ```mermaid
 graph LR
     A["1 Copy<br/>YOU ARE HERE"] --> B["2 Restore"]
     B --> C["3 Check"]
+    B --> D["4 Deploy"]
     A -.->|"or a file"| F["Archive file"]
     F --> B
 ```
@@ -22,8 +23,7 @@ wallet. It runs only when you ask, never by itself.
 
 ## 1. Copy to the wallet (Bitwarden)
 
-Once: install `bw` (the snap or the official binary both work), then `bw login`. Each session, unlock it
-and export the line it prints.
+Once: install `bw`, then `bw login`. Each session, unlock it and export the line it prints.
 
 ```bash
 bw login
@@ -39,13 +39,11 @@ Each backup is a new item: a secure note titled `<TS>-<label>.bck.ukey` with one
 `TS` is the UTC time (like `20261222T164500Z`), `label` is your full e-mail, or `--pseudo NAME`: only the title
 holds it.
 
-You can find and download the file by hand in Bitwarden. Nothing is replaced: old items stay until you delete them.
-
-It asks your master password once; a typo stops it before anything leaves.
+Nothing is replaced: old items stay until you delete them. It asks your master password once; a typo stops it first.
 Two identities: give `--email <first e-mail> --email <second e-mail>`, one master password each, in that order. A sealed file
 cannot name its own e-mail, so genkey cannot tell which one it is: test one with `genkey list --file --email X`.
 
-`genkey wallet push` is the short form. `--out FILE` writes the archive to a file instead.
+`genkey wallet push` is the short form; `--out FILE` writes a file instead.
 
 ## 2. Restore on a new machine
 
@@ -62,8 +60,8 @@ file, and `made <date>`. `genkey wallet pull` is the short form.
 Pick another with `--at 20261222` or `--at 20261222T1645` (a date), `--item TITLE` (one exact title),
 or `--pseudo LABEL` (another label).
 
-From a file, give its path instead of `--from-wallet`.
-It refuses to write inside a git work tree.
+From a file, give its path instead of `--from-wallet`; it refuses to write inside a git work tree.
+Any other wallet: make the archive with `--out PATH`, attach it by hand, never with the master password.
 
 ## 3. Check the restored copy opens
 
@@ -74,11 +72,20 @@ pixi run genkey list --email me@x.org --file
 You should see: `file: <path>` and `opens: level N, K key(s)`, then your keys
 (N is the file level, see [concepts](../docs/concepts.md)).
 
-## Any other wallet
+## 4. Set up a new host
 
-Make the archive with `--out PATH` (not `--to-wallet`): it writes `./<TS>-<uid>.bck.ukey`, with no e-mail in its
-name. Attach that one file to your wallet by hand, and keep the master password out of it. To restore, save
-the file and run `bck-up load PATH`.
+The archive also holds your index: the sealed record of each key's `Host` block. Restore and deploy in one run (one master password):
+
+```bash
+pixi run genkey bck-up load --email me@x.org --from-wallet --deploy
+pixi run genkey deploy --email me@x.org --dry-run
+```
+
+You should see: `written <name>` per key, `config: <n> block(s) in genkey's part of ~/.ssh/config`, then `test: ssh <alias>`. `--dry-run` writes nothing and says `would`.
+
+`deploy` writes keys to this disk and warns: on a machine you do not own use `genkey load`. It edits only genkey's marked part of `~/.ssh/config` (backup `config.bak`),
+never a `Host` outside it and never a different key file (`kept`).
+A key with `no record`: run `genkey adopt --email me@x.org` where it exists, then back up again.
 
 ## If it fails
 

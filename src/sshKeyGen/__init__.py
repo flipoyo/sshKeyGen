@@ -12,6 +12,10 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
 * ``secret`` (``read_secret``, ``wipe``, ``is_tmpfs``, ``adopt_from_wallet``, the three sources), ``UnlockReport``
   with ``DEFAULT_REMAIN`` and ``MAX_REMAIN`` of ``gitcrypt``, and ``identity`` (``list_identities``, ``IdentityList``,
   ``IdentityView``, ``KeyView``): the git-crypt key from the wallet, the timed relock and ``genkey identity list``.
+* ``index`` (``UkeyIndex``, ``HostRecord``), ``sshconfig`` (``read_part``, ``write_part``, ``outside_part``, the marks) and
+  ``deploy`` (``DeployLine``, ``adopt``, ``record``, ``block_text``, ``short_host``; the function ``deploy.deploy`` stays in its
+  module, as the package's ``deploy`` is that module): the sealed index of Host records, genkey's marked part of
+  ``~/.ssh/config`` and ``genkey deploy`` and ``genkey adopt``.
 """
 
 from sshKeyGen.archive import (
@@ -27,13 +31,17 @@ from sshKeyGen.archive import (
     unpack_store,
 )
 from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv, clean_up, explore
+from sshKeyGen.deploy import DeployLine, adopt, block_text, record, short_host
 from sshKeyGen.gitcrypt import DEFAULT_REMAIN, MAX_REMAIN, GitCrypt, GitCryptError, LockReport, UnlockReport
 from sshKeyGen.hosts import HostEntry, read_host
+from sshKeyGen.index import HostRecord, UkeyIndex
 from sshKeyGen.keygen import (
     BACKUP_INFO,
     BLOB_MAGIC,
     BLOB_MAX,
     CRYPT_INFO,
+    INDEX_INFO,
+    INDEX_SUFFIX,
     KeyGen,
     KeyGenError,
     PolicyError,
@@ -48,6 +56,7 @@ from sshKeyGen.keygen import (
     derive,
     key_name,
 )
+from sshKeyGen.sshconfig import MARK_BEGIN, MARK_END, outside_part, read_part, write_part
 
 try:  # the wallet adapters import keygen, never the reverse; absent only in a trimmed copy
     from sshKeyGen.wallet import (
@@ -79,6 +88,10 @@ __all__ = [
     "BLOB_MAX",
     "CRYPT_INFO",
     "DEFAULT_REMAIN",
+    "INDEX_INFO",
+    "INDEX_SUFFIX",
+    "MARK_BEGIN",
+    "MARK_END",
     "MAX_REMAIN",
     "WALLETS",
     "ArchiveError",
@@ -89,10 +102,12 @@ __all__ = [
     "CleanItem",
     "CleanOptions",
     "CleanReport",
+    "DeployLine",
     "FdSource",
     "GitCrypt",
     "GitCryptError",
     "HostEntry",
+    "HostRecord",
     "IdentityList",
     "IdentityView",
     "KeyGen",
@@ -105,15 +120,18 @@ __all__ = [
     "SecretSource",
     "SshKey",
     "StoreFile",
+    "UkeyIndex",
     "UniversalKeyError",
     "UnlockReport",
     "UseReport",
     "WalletAdapter",
     "WalletError",
     "__version__",
+    "adopt",
     "adopt_from_wallet",
     "archive_info",
     "archive_name",
+    "block_text",
     "check_key_passphrase",
     "check_not_master_password",
     "check_password",
@@ -127,9 +145,14 @@ __all__ = [
     "item_title",
     "key_name",
     "list_identities",
+    "outside_part",
     "pack_store",
     "read_host",
+    "read_part",
     "read_secret",
+    "record",
+    "short_host",
     "unpack_store",
     "wipe",
+    "write_part",
 ]

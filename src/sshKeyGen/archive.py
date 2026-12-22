@@ -23,6 +23,8 @@ from sshKeyGen.keygen import (
     BACKUP_INFO,
     CRYPT_INFO,
     CRYPT_SUFFIX,
+    INDEX_INFO,
+    INDEX_SUFFIX,
     UNIVERSAL_KEY_SUFFIX,
     KeyGen,
     KeyGenError,
@@ -136,17 +138,21 @@ def _store_dir(kg: KeyGen, directory: Path | None) -> Path:
 
 
 def _uid_of_member(name: str) -> str:
-    """The uid a sealed file's name carries (``<uid>.ukey`` or ``<uid>.crypt.ukey``)."""
+    """The uid a sealed file's name carries (``<uid>.ukey``, ``<uid>.crypt.ukey`` or ``<uid>.id.ukey``)."""
     if name.endswith(CRYPT_SUFFIX):
         return name[:-len(CRYPT_SUFFIX)]
+    if name.endswith(INDEX_SUFFIX):
+        return name[:-len(INDEX_SUFFIX)]
     return name[:-len(UNIVERSAL_KEY_SUFFIX)]
 
 
 def _opens(kg: KeyGen, name: str, data: bytes) -> bool:
-    """True when ``kg`` opens the sealed file ``name`` (a UniversalKey, or the crypt store by its suffix)."""
+    """True when ``kg`` opens the sealed file ``name`` (a UniversalKey, or the crypt store or the index by its suffix)."""
     try:
         if name.endswith(CRYPT_SUFFIX):
             kg._open(CRYPT_INFO, data, "crypt store")
+        elif name.endswith(INDEX_SUFFIX):
+            kg.blob_open(INDEX_INFO, data)
         else:
             kg.universal_open(data)
     except (KeyGenError, ValueError, KeyError, TypeError):

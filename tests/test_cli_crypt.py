@@ -255,14 +255,15 @@ def entry(**fields):
 
 @pytest.fixture
 def block(monkeypatch):
-    """add_ssh_config recorded, answering as if it wrote the block."""
+    """KeyGen.ssh_config recorded (the Host block create puts in genkey's marked part), answering as it does."""
     calls = []
+    real = KeyGen.ssh_config
 
-    def add(cls, platform, key_path, config_path=None, **kwargs):
-        calls.append(kwargs)
-        return Path(config_path), True
+    def record(platform, key_path, server="", user="", repo="", **kwargs):
+        calls.append({"server": server, "user": user, "repo": repo, **kwargs})
+        return real(platform, key_path, server, user, repo, **kwargs)
 
-    monkeypatch.setattr(KeyGen, "add_ssh_config", classmethod(add))
+    monkeypatch.setattr(KeyGen, "ssh_config", staticmethod(record))
     return calls
 
 
@@ -293,7 +294,7 @@ def test_address_and_port_without_a_file(block):
     assert block[0]["address"] == "build.lab.org" and block[0]["port"] == 2200
 
 
-def test_without_the_new_options_add_ssh_config_gets_1_0_0s_call(block):
+def test_without_the_new_options_ssh_config_gets_1_0_0s_call(block):
     assert create() == 0
     assert block == [{"server": "htb1", "user": "", "repo": ""}]
 
@@ -339,8 +340,9 @@ def test_a_refused_inventory_writes_nothing(monkeypatch, block, isolated):
     assert not (isolated / ".ssh").exists() and block == []
 
 
-def test_an_existing_block_says_which_lines_to_set(monkeypatch, capsys):
-    monkeypatch.setattr(KeyGen, "add_ssh_config", classmethod(lambda cls, *a, **k: (Path("/c/config"), False)))
+def test_an_existing_block_says_which_lines_to_set(isolated, capsys):
+    (isolated / ".ssh").mkdir(mode=0o700)
+    (isolated / ".ssh" / "config").write_text("Host htb1\n    HostName old.example.org\n")  # outside genkey's part
     assert create("--address", "192.0.2.10", "--port", "2200") == 0
     out = capsys.readouterr().out
     assert "already has a 'Host htb1' entry" in out and "HostName line to 192.0.2.10, its Port line to 2200" in out

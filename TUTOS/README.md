@@ -24,7 +24,7 @@ graph LR
 | --- | --- | --- | --- |
 | get one key for this machine and use it with Git | [01 first key](01_first_key.md) | 5 | a key passphrase |
 | have the same keys on every machine | [02 universal key](02_universal_key.md) | 10 | master password, key passphrase |
-| keep a copy that survives a lost laptop | [03 wallet](03_wallet.md) | 5 | master password |
+| keep a copy that survives a lost laptop, or set up a new host | [03 wallet](03_wallet.md) | 5 | master password |
 | log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | key passphrase (card 05 too for a git-crypt inventory) |
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
 | leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | master password (a real clean only) |
