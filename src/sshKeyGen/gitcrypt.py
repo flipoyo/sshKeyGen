@@ -97,13 +97,19 @@ def _tail(raw: bytes | None) -> str:
     return text if len(text) <= STDERR_LIMIT else text[:STDERR_LIMIT] + "..."
 
 
-def _run(args: list[str], cwd: Path, data: bytes | None = None) -> bytes:
-    """Run one command, no shell. Returns stdout. Raises GitCryptError with a truncated stderr."""
+def _run(args: list[str], cwd: Path, data: bytes | None = None, *, extra_env: dict[str, str] | None = None) -> bytes:
+    """Run one command, no shell. Returns stdout. Raises GitCryptError with a truncated stderr.
+
+    ``extra_env`` adds values (a ``GNUPGHOME`` path, never a secret) to the safe environment.
+    """
     shown = " ".join(args[:2])
     if args and args[0] == "git":
         args = ["git", *GIT_SAFE, *args[1:]]
     try:
-        done = subprocess.run(args, cwd=cwd, input=data, capture_output=True, check=False, env=safe_env())
+        env = safe_env()
+        if extra_env:
+            env.update(extra_env)
+        done = subprocess.run(args, cwd=cwd, input=data, capture_output=True, check=False, env=env)
     except FileNotFoundError as exc:
         raise GitCryptError(f"{args[0]} is not installed or not on the PATH") from exc
     except OSError as exc:
@@ -379,11 +385,19 @@ class GitCrypt:
         which: Callable[[str], str | None] = shutil.which,
         clock: Callable[[], datetime] = _local_now,
         spawn: Callable[..., Any] = subprocess.Popen,
+        unlocker: Callable[[Path], None] | None = None,
         **seams: Any,
     ) -> UnlockReport:
-        """``unlock`` then ``schedule_relock``; if scheduling fails the repository is locked again at once."""
+        """``unlock`` then ``schedule_relock``; if scheduling fails the repository is locked again at once.
+
+        ``unlocker`` replaces the symmetric unlock (``key`` is then unused): the GPG path of a repository
+        whose crypt store holds no symmetric key, ``lambda tree: gpg.unlock(tree, record)``.
+        """
         _check_minutes(remain_minutes)
-        GitCrypt.unlock(work_tree, key)
+        if unlocker is None:
+            GitCrypt.unlock(work_tree, key)
+        else:
+            unlocker(Path(work_tree))
         try:
             return GitCrypt.schedule_relock(
                 work_tree, remain_minutes, runner=runner, which=which, clock=clock, spawn=spawn, **seams
@@ -404,11 +418,13 @@ class GitCrypt:
         argv: Sequence[str],
         *,
         runner: Callable[..., Any] = subprocess.run,
+        unlocker: Callable[[Path], None] | None = None,
     ) -> int:
         """Unlock, run ``argv`` with the caller's environment, input, output and folder, relock in a ``finally``.
 
         Returns the command's exit status (a signal ``s`` as 128 + s; not found 127; not runnable 126).
-        A repository already unlocked is left unlocked as found.
+        A repository already unlocked is left unlocked as found. ``unlocker`` replaces the symmetric unlock
+        (the GPG path; ``key`` is then unused).
         """
         if not argv:
             raise GitCryptError("no command to run")
@@ -420,8 +436,10 @@ class GitCrypt:
             name = tree.name or "the repository"
         if already:
             print(f"note: {name} was already unlocked: left unlocked", file=sys.stderr)
-        else:
+        elif unlocker is None:
             GitCrypt.unlock(tree, key)
+        else:
+            unlocker(tree)
         code = 0
         missing = ""
         previous = None

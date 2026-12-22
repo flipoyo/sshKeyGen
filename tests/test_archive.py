@@ -607,3 +607,56 @@ def test_another_identitys_index_in_an_archive_is_only_size_checked(filled, tmp_
     tar = make_tar([(good_member(filled), filled.universal_path().read_bytes()), ("0123456789ab.id.ukey", b"opaque")])
     result = unpack_store(filled, seal(filled, tar), tmp_path / "t")
     assert dict(result)["0123456789ab.id.ukey"] == "written"
+
+
+# --- the GPG member (GitCryptGpg I1): `<uid>.gpg.ukey` ---------------------------------------------
+
+def _with_gpg(kg):
+    from sshKeyGen.keygen import GpgRecord
+
+    return kg.gpg_put("o/n", GpgRecord("0123456789ABCDEF", "A" * 40, "2026-12-22", b"FAKE-SECRET"))
+
+
+def test_pack_takes_the_owners_gpg_file_and_unpacks_it(filled, store, tmp_path):
+    path = _with_gpg(filled)
+    sealed, names = pack_store(filled, store, pseudo="me")
+    assert f"{filled.uid}.gpg.ukey" in names and len(names) == 3
+    assert not any(n.startswith(f"{filled.uid}.gpg.ukey.") for n in names)
+    result = unpack_store(filled, sealed, tmp_path / "new")
+    assert (f"{filled.uid}.gpg.ukey", "written") in result
+    assert (tmp_path / "new" / path.name).read_bytes() == path.read_bytes()
+    assert archive_info(filled, sealed).files == tuple(names)
+
+
+def test_an_owners_gpg_file_that_does_not_open_is_refused(filled, store):
+    path = _with_gpg(filled)
+    data = bytearray(path.read_bytes())
+    data[40] ^= 1
+    path.write_bytes(bytes(data))
+    with pytest.raises(ArchiveError, match=r"\.gpg\.ukey does not open with this e-mail and master password: nothing made"):
+        pack_store(filled, store, pseudo="me")
+
+
+def test_another_identitys_gpg_file_needs_its_email(filled, other, store):
+    other.universal_add(SshKey("two", "r", "k2"))
+    _with_gpg(other)
+    with pytest.raises(ArchiveError, match=r"2 sealed file\(s\)"):
+        pack_store(filled, store, pseudo="me")
+    _, names = pack_store(filled, store, pseudo="me", others=[other])
+    assert f"{other.uid}.gpg.ukey" in names
+
+
+def test_unpack_checks_the_owners_gpg_file_in_the_archive(filled, tmp_path):
+    filled.universal_add(SshKey("a", "r", "k"))
+    tar = make_tar([(good_member(filled), filled.universal_path().read_bytes()),
+                    (f"{filled.uid}.gpg.ukey", b"x" * 100)])
+    with pytest.raises(ArchiveError, match="does not open with this e-mail and master password: nothing written"):
+        unpack_store(filled, seal(filled, tar), tmp_path / "t")
+    assert not (tmp_path / "t").exists()
+
+
+def test_another_identitys_gpg_file_in_an_archive_is_only_size_checked(filled, tmp_path):
+    filled.universal_add(SshKey("a", "r", "k"))
+    tar = make_tar([(good_member(filled), filled.universal_path().read_bytes()), ("0123456789ab.gpg.ukey", b"opaque")])
+    result = unpack_store(filled, seal(filled, tar), tmp_path / "t")
+    assert dict(result)["0123456789ab.gpg.ukey"] == "written"

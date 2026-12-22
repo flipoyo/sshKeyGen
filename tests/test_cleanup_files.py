@@ -58,6 +58,8 @@ def test_key_kinds(tmp_path):
     assert files.key_kind(put(tmp_path / "d.ukey", b"zz")) == "store-named file"
     assert files.key_kind(put(tmp_path / "d.id.ukey", b"zz")) == "store-named file"
     assert files.key_kind(put(tmp_path / "d.id.ukey.bak", b"zz")) == "store-named file"
+    assert files.key_kind(put(tmp_path / "d.gpg.ukey", b"zz")) == "store-named file"
+    assert files.key_kind(put(tmp_path / "d.gpg.ukey.bak", b"zz")) == "store-named file"
     assert files.key_kind(put(tmp_path / "e", b"\x00GITCRYPT\x00data")) == ""
     assert files.key_kind(put(tmp_path / "f", b"-----BEGIN CERTIFICATE-----\nx")) == ""
     assert files.key_kind(put(tmp_path / "g", b"-----BEGIN " + b"x" * 300 + b"PRIVATE KEY")) == ""

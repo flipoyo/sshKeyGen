@@ -2,7 +2,7 @@
 
 *Created: 2026-11-27*
 
-**What it is.** The map of genkey's six cards: pick yours, follow it.
+**What it is.** The map of genkey's seven cards: pick yours, follow it.
 **Why.** Each card is pictures, commands and what you should see; nothing else.
 **Who for.** Anyone who needs an ssh key or a git-crypt key. No ssh knowledge needed.
 **You need.** genkey installed ([README](../README.md)); every command runs as `pixi run genkey ...`.
@@ -27,6 +27,7 @@ graph LR
 | keep a copy that survives a lost laptop, or set up a new host | [03 wallet](03_wallet.md) | 5 | master password |
 | log in to a server, or give it one repository | [04 servers](04_servers.md) | 10 | key passphrase (card 05 too for a git-crypt inventory) |
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
+| unlock a repository by GPG key, add or remove a person | [07 GPG mode](07_gpg_mode.md) | 15 | master password |
 | leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | master password (a real clean only) |
 
 ## Where things live
@@ -39,6 +40,7 @@ graph LR
 | `htb1-a1` style names | a key per label on a server: `--level a1` makes the alias `<server>-<label>` (card 04) |
 | the forge | public keys only, never a private one |
 | `genkey local-memory-clean-up` | removes clipboard, trash, stray key files and history traces (card 06) |
+| `<uid>.gpg.ukey` | the GPG secret key of each repository, sealed (card 07) |
 | your wallet | one dated archive item per backup, outside genkey (card 03) |
 
 Why it is safe, and ssh and Git in depth: [docs/concepts.md](../docs/concepts.md),

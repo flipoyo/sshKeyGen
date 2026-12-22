@@ -3,6 +3,37 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.4.0
+
+Nothing breaks: the symmetric git-crypt commands and every earlier option keep their behaviour.
+
+- git-crypt in GPG mode, one key per repository. New `genkey gpg-create [REPO]` makes a GPG key for a repository and
+  seals its secret half in `~/.cgs/.ukey/<uid>.gpg.ukey` (its own file, kind `gpg`, purpose `gk/gpg/v1`; never the
+  crypt store, never a git-provider account), and prints its fingerprint and public key. The key has no passphrase of
+  its own: your master password protects it, as it protects your UniversalKey. `genkey gpg-list` lists the
+  repositories that hold a key.
+- `genkey crypt-add-user REPO (--gpg KEYID | --public-key FILE)` adds a person or account as a user of the repository,
+  `genkey crypt-users REPO` lists them, and `crypt-unlock` and `crypt-run` unlock with the GPG key when the crypt
+  store holds no symmetric key for that repository.
+- `genkey crypt-remove-user REPO --gpg KEYID` removes the user's file and rotates the repository key (a new key,
+  every encrypted file re-encrypted, the other users re-added, one commit), after refusing, before any change, a
+  locked repository, uncommitted changes, an unknown user, no user left or a remaining user whose public key it does
+  not hold. It says what it cannot revoke: the removed person keeps what they already read, the old history stays
+  readable with the old key, and old clones keep it; change the secrets inside. `--no-rotate` removes the file only
+  and says it revokes nothing already granted.
+- `genkey crypt-migrate REPO` moves a repository from the symmetric key of your crypt store to GPG users with a new
+  repository key and drops the symmetric key from the store.
+- Every call that needs the key runs in a throwaway folder on a tmpfs, removed whatever happens with its `gpg-agent`
+  stopped; with no tmpfs genkey refuses. The new file travels in the archive and the wallet round trip, and
+  `where`, `identity list` and the clean-up know it. Card 07 and `docs/secrets.md` explain it. AdditionalSpecs 2.6
+  and rules S18 to S20 hold the contract. New module `sshKeyGen.gpg`; `GitCrypt.unlock_timed` and `run` take an
+  optional `unlocker`.
+
+### Fixed
+
+- `genkey where` listed the index file `<uid>.id.ukey` in its files but left it out of the `copy to your wallet` list
+  since 2.2.0; the list now holds the keys, crypt, index and GPG files.
+
 ## 2.3.0
 
 Nothing breaks: without `--level`, every name, block and message is 2.2.0's, byte for byte.

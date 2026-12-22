@@ -20,7 +20,7 @@ except ImportError:  # a checkout from before the rename of the package
 
 ROOT = Path(__file__).resolve().parent.parent
 CARDS = ["01_first_key.md", "02_universal_key.md", "03_wallet.md", "04_servers.md", "05_git_crypt.md",
-         "06_clean_a_machine.md"]
+         "06_clean_a_machine.md", "07_gpg_mode.md"]
 OLD_FILES = [
     "01_key_for_this_machine.md",
     "02_key_for_every_machine.md",

@@ -11,7 +11,7 @@ works, and what Python cannot promise.
 
 **Who it is for.** Anyone who unlocks a repository on a host they share or do not own.
 
-**What you need to do with it.** Read the two tables, then follow [card 05](../TUTOS/05_git_crypt.md).
+**What you need to do with it.** Read the tables, then follow [card 05](../TUTOS/05_git_crypt.md) or [card 07](../TUTOS/07_gpg_mode.md).
 
 ```mermaid
 graph LR
@@ -52,5 +52,19 @@ While a repository is unlocked, its key is in `.git/git-crypt/` until the relock
 | The decrypted files | encrypted again | the same |
 | A tree with uncommitted changes | still unlocked, named | commit, `crypt-lock` |
 | The ssh keys in the agent | until their lifetime ends | `ssh-add -D` |
+
+## A GPG key, and what removal cannot do
+
+| What | What genkey does |
+| --- | --- |
+| The GPG secret key of a repository | sealed in its own `<uid>.gpg.ukey`, one key per repository, never in the crypt store |
+| Its passphrase | none: the master password is its only protection, as for your UniversalKey |
+| While you unlock | the key enters a throwaway folder on a tmpfs (memory) from standard input only; the folder is overwritten and removed, and the GPG agent stopped, whatever happens |
+
+**The honest limit of removal.** git-crypt has no removal. `crypt-remove-user` deletes the
+person's file and rotates the repository key, so new commits are closed to them. It cannot take
+back what they have: they keep what they already read, the OLD HISTORY stays readable with the
+old key, and any old clone keeps it. Change the secrets inside. `--no-rotate` removes the file
+only and revokes nothing already granted. Steps: [card 07](../TUTOS/07_gpg_mode.md).
 
 Why the sealed files hold: [concepts.md](concepts.md).

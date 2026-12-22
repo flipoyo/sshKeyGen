@@ -103,3 +103,15 @@ def test_an_index_is_never_another_identitys_file(store):
     res = list_identities([("me@x.org", PW)])
     assert not any(name.endswith(".id.ukey") for name in res.others)
     assert res.others == tuple(sorted([f"{b.uid}.ukey", f"{store[2].uid}.ukey"]))
+
+
+def test_a_gpg_file_is_never_another_identitys_file(store):
+    from sshKeyGen.keygen import GpgRecord
+
+    a, b, _ = store
+    rec = GpgRecord("0123456789ABCDEF", "A" * 40, "2026-12-22", b"FAKE")
+    a.gpg_put("o/n", rec)
+    b.gpg_put("o/n", rec)
+    res = list_identities([("me@x.org", PW)])
+    assert not any(name.endswith(".gpg.ukey") for name in res.others)
+    assert res.others == tuple(sorted([f"{b.uid}.ukey", f"{store[2].uid}.ukey"]))

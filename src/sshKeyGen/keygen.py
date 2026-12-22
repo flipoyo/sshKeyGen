@@ -28,7 +28,7 @@ import unicodedata
 import warnings
 from base64 import b64decode, b64encode
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -46,7 +46,7 @@ from cryptography.hazmat.primitives.serialization import (
     load_ssh_private_key,
 )
 
-__version__ = "2.3.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
+__version__ = "2.4.0"  # SemVer 2.0.0; must equal pyproject.toml and pixi.toml
 
 # --- the atCGS contract (C1, C2): changing any of these is a major version of both ---
 KDF_PROFILES: Mapping[str, tuple[int, int, int]] = {
@@ -71,6 +71,8 @@ CRYPT_INFO = b"gk/crypt/v1"  # the crypt store's own seal key: it never opens as
 CRYPT_SUFFIX = ".crypt.ukey"
 INDEX_INFO = b"gk/index/v1"  # the index of Host records: sealed as a blob, it never opens as a keys file or a crypt store
 INDEX_SUFFIX = ".id.ukey"
+GPG_INFO = b"gk/gpg/v1"  # the GPG secret keys of repositories: sealed as a blob, it never opens as another sealed file
+GPG_SUFFIX = ".gpg.ukey"
 # The archive of every sealed file (A1, D1): sealed with ``KeyGen.blob_seal``, a variable-size blob that never
 # opens as a UniversalKey (magic CGSG) or the crypt store, and they never open as it. Frozen forever (section 5).
 BACKUP_INFO = b"gk/backup/v1"
@@ -409,12 +411,28 @@ _IDENTITIES_ONLY_LINE = re.compile(r"^\s*identitiesonly(\s|=|$)", re.IGNORECASE)
 _AGENT_ENV = "SSH_AUTH_SOCK"
 
 
+@dataclass(frozen=True)
+class GpgRecord:
+    """The GPG key of one repository (I1): ids, the exported keys and the public keys of its users.
+
+    ``secret`` is the exported secret key: it is hidden from ``repr`` and never printed. ``users`` maps a
+    user's fingerprint to that user's public key.
+    """
+
+    keyid: str
+    fingerprint: str
+    created: str
+    secret: bytes = field(repr=False)
+    public: bytes = b""
+    users: Mapping[str, bytes] = field(default_factory=dict)
+
+
 @dataclass(frozen=True, slots=True)
 class StoreFile:
     """One sealed file of the store folder, read without any secret (``KeyGen.store_files``).
 
     ``kind`` is ``"ukey"`` (a UniversalKey), ``"crypt"`` (the crypt store), ``"id"`` (the index of Host
-    records) or ``"bak"`` (a backup);
+    records), ``"gpg"`` (the GPG secret keys of repositories) or ``"bak"`` (a backup);
     ``size`` is in bytes, ``mode`` the permission bits (e.g. ``0o600``), ``mtime`` seconds since the epoch.
     """
 
@@ -970,6 +988,93 @@ class KeyGen:
         self._write_store(target, sealed)
         return target
 
+    def crypt_remove(self, name: str) -> bool:
+        """Drop the symmetric key of ``name`` from the crypt store; True when it held one.
+
+        The old file is kept as ``.bak`` (S5) and the file never shrinks. Nothing is written when there is no such key.
+        """
+        existing, level = self._crypt_entries()
+        kept = [e for e in existing if e["name"] != name]
+        if len(kept) == len(existing):
+            return False
+        target = self.crypt_path()
+        if inside_git_worktree(target.parent):
+            raise KeyGenError(f"refusing to write the crypt store inside a git work tree: {target.parent}")
+        sealed = self._seal(CRYPT_INFO, json.dumps(kept).encode(), level, "crypt store", "git-crypt keys", len(kept))
+        self._write_store(target, sealed)
+        return True
+
+    # --- the GPG file: the GPG secret key of each repository (I1, S5, S18) --------------------
+
+    def gpg_path(self) -> Path:
+        """``<store>/<uid>.gpg.ukey``."""
+        base = self._env.get(UNIVERSAL_KEY_DIR_ENV)
+        return (Path(base) if base else Path.home() / UNIVERSAL_KEY_DIR) / f"{self.uid}{GPG_SUFFIX}"
+
+    def _gpg_doc(self) -> dict:
+        """The opened document of the GPG file (``{"v": 1, "keys": {}}`` when there is none)."""
+        target = self.gpg_path()
+        if not target.exists():
+            return {"v": 1, "keys": {}}
+        try:
+            payload = self.blob_open(GPG_INFO, target.read_bytes())
+        except UniversalKeyError:
+            raise KeyGenError("the GPG file does not open with this e-mail and master password: nothing changed") from None
+        damaged = KeyGenError("the GPG file is damaged: nothing changed")
+        try:
+            doc = json.loads(payload)
+        except ValueError:
+            raise damaged from None
+        if not isinstance(doc, dict) or "v" not in doc:
+            raise damaged
+        if type(doc["v"]) is not int or doc["v"] != 1:
+            raise KeyGenError("the GPG file is of a newer format: nothing changed")
+        if not isinstance(doc.get("keys", {}), dict) or not all(isinstance(v, dict) for v in doc.get("keys", {}).values()):
+            raise damaged
+        doc.setdefault("keys", {})
+        return doc
+
+    def gpg_names(self) -> list[str]:
+        """The repository names the GPG file holds, sorted; empty when there is no file."""
+        return sorted(self._gpg_doc()["keys"])
+
+    def gpg_get(self, name: str) -> GpgRecord:
+        """The GPG key of repository ``name``; KeyGenError when the store holds none."""
+        entry = self._gpg_doc()["keys"].get(name)
+        if entry is None:
+            raise KeyGenError(f"no GPG key for {name} in this store")
+        try:
+            return GpgRecord(
+                keyid=entry["keyid"], fingerprint=entry["fingerprint"], created=entry["created"],
+                secret=b64decode(entry["secret"]), public=b64decode(entry.get("public", "")),
+                users={fp: b64decode(pub) for fp, pub in entry.get("users", {}).items()})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise KeyGenError("the GPG file is damaged: nothing changed") from None
+
+    def gpg_put(self, name: str, record: GpgRecord, *, replace: bool = False) -> Path:
+        """Seal ``record`` under ``name`` in the GPG file (S5: atomic, 0600, the old file kept as ``.bak``).
+
+        A held name is refused unless ``replace`` (which only adds a user's public key). Fields of the file
+        that genkey does not know are written back.
+        """
+        if not name or not record.secret:
+            raise KeyGenError("the GPG file needs a repository name and a secret key")
+        target = self.gpg_path()
+        if inside_git_worktree(target.parent):
+            raise KeyGenError(f"refusing to write a sealed file inside a git work tree: {target.parent}")
+        doc = self._gpg_doc()
+        old = doc["keys"].get(name)
+        if old is not None and not replace:
+            raise KeyGenError(f"{name} already has a GPG key in this store")
+        entry = dict(old) if old is not None else {}
+        entry.update(keyid=record.keyid, fingerprint=record.fingerprint, created=record.created,
+                     secret=b64encode(record.secret).decode("ascii"), public=b64encode(record.public).decode("ascii"),
+                     users={fp: b64encode(pub).decode("ascii") for fp, pub in record.users.items()})
+        doc["keys"][name] = entry
+        doc["v"] = 1
+        self._write_store(target, self.blob_seal(GPG_INFO, json.dumps(doc, sort_keys=True).encode()))
+        return target
+
     def find(self, name: str | None = None, path: str | Path | None = None) -> list[SshKey]:
         keys = self.universal_keys(path)
         return [k for k in keys if name is None or k.repo == name]
@@ -981,7 +1086,7 @@ class KeyGen:
         """The sealed files of ``~/.cgs/.ukey`` (or ``$ATCGS_UKEYS``, or ``directory``), sorted by name. No secret.
 
         ``[]`` when the folder does not exist. Only ``*.ukey`` (kind ``ukey``), ``*.crypt.ukey`` (``crypt``),
-        ``*.id.ukey`` (``id``) and ``*.bak`` (``bak``) are listed; nothing is read but the files' metadata.
+        ``*.id.ukey`` (``id``), ``*.gpg.ukey`` (``gpg``) and ``*.bak`` (``bak``) are listed; nothing is read but the files' metadata.
         """
         if directory is None:
             base = os.environ.get(UNIVERSAL_KEY_DIR_ENV)
@@ -993,6 +1098,8 @@ class KeyGen:
         for path in sorted(directory.iterdir(), key=lambda p: p.name):
             if path.name.endswith(CRYPT_SUFFIX):
                 kind = "crypt"
+            elif path.name.endswith(GPG_SUFFIX):
+                kind = "gpg"
             elif path.name.endswith(INDEX_SUFFIX):
                 kind = "id"
             elif path.name.endswith(UNIVERSAL_KEY_SUFFIX):

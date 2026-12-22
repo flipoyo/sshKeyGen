@@ -1,4 +1,4 @@
-# genkey v2.3.0
+# genkey v2.4.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -41,7 +41,7 @@ cd sshKeyGen
 
 ## Tutorials
 
-Six short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
+Seven short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
 
 1. [A first key](TUTOS/01_first_key.md): make, register and test a key.
 2. [A universal key](TUTOS/02_universal_key.md): the master password and the UniversalKey.
@@ -49,6 +49,7 @@ Six short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
 4. [Servers](TUTOS/04_servers.md): a server by name, and a deploy key for one repository.
 5. [git-crypt](TUTOS/05_git_crypt.md): keep a repository's key sealed, unlock, lock.
 6. [Clean a machine](TUTOS/06_clean_a_machine.md): remove the clipboard, trash and history traces of your keys.
+7. [GPG mode](TUTOS/07_gpg_mode.md): unlock a repository by GPG key, add or remove a person.
 
 Five lines you may be looking for:
 

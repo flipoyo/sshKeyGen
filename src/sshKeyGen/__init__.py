@@ -16,6 +16,9 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
   ``deploy`` (``DeployLine``, ``adopt``, ``record``, ``block_text``, ``short_host``; the function ``deploy.deploy`` stays in its
   module, as the package's ``deploy`` is that module): the sealed index of Host records, genkey's marked part of
   ``~/.ssh/config`` and ``genkey deploy`` and ``genkey adopt``.
+* ``GpgRecord``, ``GPG_INFO``, ``GPG_SUFFIX`` of ``keygen`` and ``gpg`` (``GpgError``, ``RotationReport``, ``throwaway_home``):
+  the GPG key of a repository, sealed in ``<uid>.gpg.ukey``, and git-crypt's GPG mode (``genkey gpg-create``, ``crypt-add-user``,
+  ``crypt-remove-user``, ``crypt-migrate``, ``crypt-users``). The functions stay in the module ``sshKeyGen.gpg``.
 """
 
 from sshKeyGen.archive import (
@@ -33,6 +36,7 @@ from sshKeyGen.archive import (
 from sshKeyGen.cleanup import CleanCancelled, CleanItem, CleanOptions, CleanReport, LocalEnv, clean_up, explore
 from sshKeyGen.deploy import DeployLine, adopt, block_text, record, short_host
 from sshKeyGen.gitcrypt import DEFAULT_REMAIN, MAX_REMAIN, GitCrypt, GitCryptError, LockReport, UnlockReport
+from sshKeyGen.gpg import GpgError, RotationReport, throwaway_home
 from sshKeyGen.hosts import HostEntry, read_host
 from sshKeyGen.index import HostRecord, UkeyIndex
 from sshKeyGen.keygen import (
@@ -40,8 +44,11 @@ from sshKeyGen.keygen import (
     BLOB_MAGIC,
     BLOB_MAX,
     CRYPT_INFO,
+    GPG_INFO,
+    GPG_SUFFIX,
     INDEX_INFO,
     INDEX_SUFFIX,
+    GpgRecord,
     KeyGen,
     KeyGenError,
     PolicyError,
@@ -90,6 +97,8 @@ __all__ = [
     "BLOB_MAX",
     "CRYPT_INFO",
     "DEFAULT_REMAIN",
+    "GPG_INFO",
+    "GPG_SUFFIX",
     "INDEX_INFO",
     "INDEX_SUFFIX",
     "MARK_BEGIN",
@@ -108,6 +117,8 @@ __all__ = [
     "FdSource",
     "GitCrypt",
     "GitCryptError",
+    "GpgError",
+    "GpgRecord",
     "HostEntry",
     "HostRecord",
     "IdentityList",
@@ -119,6 +130,7 @@ __all__ = [
     "LockReport",
     "PolicyError",
     "PromptSource",
+    "RotationReport",
     "SecretSource",
     "SshKey",
     "StoreFile",
@@ -156,6 +168,7 @@ __all__ = [
     "read_secret",
     "record",
     "short_host",
+    "throwaway_home",
     "unpack_store",
     "wipe",
     "write_part",

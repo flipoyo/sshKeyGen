@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .keygen import INDEX_SUFFIX, UNIVERSAL_KEY_DIR_ENV, KeyGen, KeyGenError
+from .keygen import GPG_SUFFIX, INDEX_SUFFIX, UNIVERSAL_KEY_DIR_ENV, KeyGen, KeyGenError
 
 __all__ = ["IdentityList", "IdentityView", "KeyView", "list_identities"]
 
@@ -93,6 +93,6 @@ def list_identities(pairs: Sequence[tuple[str, str]], directory: Path | None = N
         opened.add(path.name)
         known.append(IdentityView(email, kg.uid, tuple(KeyView(k.repo, _target(k.repo), day) for k in keys), repos, rank))
     others = tuple(sorted(f.path.name for f in KeyGen.store_files(directory)
-                          if f.kind == "ukey" and not f.path.name.endswith(INDEX_SUFFIX)
+                          if f.kind == "ukey" and not f.path.name.endswith((INDEX_SUFFIX, GPG_SUFFIX))
                           and f.path.name not in opened))
     return IdentityList(tuple(known), others, tuple(missing), tuple(missing_ranks))

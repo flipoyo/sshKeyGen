@@ -49,6 +49,16 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                      (asks no password; says what remains on this machine;
                                                                      exit status 1 if a tree was skipped: its key is still on disk)
 
+    genkey gpg-create [REPO] --email me@x.org [--name OWNER/NAME]    make a GPG key for a repository, sealed in <uid>.gpg.ukey
+    genkey gpg-list --email me@x.org                                 the repositories that have a GPG key in your store
+    genkey crypt-add-user [REPO] (--gpg KEYID | --public-key FILE) --email me@x.org [--name OWNER/NAME]
+                                                                     add a GPG user to an unlocked repository (git-crypt GPG mode)
+    genkey crypt-remove-user [REPO] --gpg KEYID [--no-rotate] --email me@x.org [--name OWNER/NAME]
+                                                                     remove a GPG user, then rotate the repository key
+    genkey crypt-migrate [REPO] [--public-key FILE ...] --email me@x.org [--name OWNER/NAME]
+                                                                     move a repository from its symmetric key to GPG mode
+    genkey crypt-users [REPO] --email me@x.org [--name OWNER/NAME]   the GPG users of a repository (fingerprints)
+
     genkey identity list [--email E ...] [--password-fd N ...]       what each identity holds (read-only; ranks, no e-mail, no uid beside it)
 
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
@@ -56,7 +66,8 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                      clean what handling secrets leaves on this machine (a real clean asks your master password)
 
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
-whatever the URL's form; --name overrides it. The git-crypt key stays in REPO/.git/git-crypt/ while
+whatever the URL's form; --name overrides it. With a GPG key in your store (gpg-create) and no symmetric key for
+the repository, crypt-unlock and crypt-run unlock it by that GPG key. The git-crypt key stays in REPO/.git/git-crypt/ while
 the repository is unlocked, until it relocks (crypt-unlock and crypt-run relock by themselves) or genkey crypt-lock.
 
 A key goes to a git provider (--git-provider github, gitlab or codeberg) or to any ssh
@@ -78,6 +89,8 @@ is never an argument and never an environment value (S6).
 from __future__ import annotations
 
 import argparse
+import base64
+import dataclasses
 import datetime
 import getpass
 import hashlib
@@ -89,7 +102,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from sshKeyGen import cleanup
+from sshKeyGen import cleanup, gpg
 from sshKeyGen.cleanup.report import safe_text
 from sshKeyGen.gitcrypt import GitCrypt, GitCryptError
 from sshKeyGen.hosts import read_host
@@ -109,8 +122,10 @@ from sshKeyGen.keygen import (
 )
 
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
+GPG_COMMANDS = {"gpg-create", "gpg-list", "crypt-add-user", "crypt-remove-user", "crypt-migrate", "crypt-users"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", "deploy", "adopt", *CRYPT_COMMANDS}
+            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", "deploy", "adopt", *CRYPT_COMMANDS,
+            *GPG_COMMANDS}
 DEFAULT_REMAIN, MAX_REMAIN, RUN_REMAIN = 5, 1440, 60  # minutes: crypt-unlock's default, the longest, crypt-run's fallback timer
 WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
 _BW_ABSENT = "bw (the Bitwarden command-line tool) was not found: install it, then run: bw login"
@@ -435,6 +450,34 @@ def _parser() -> argparse.ArgumentParser:
                                  "it is not the length of the run")
             cp.add_argument("command_argv", nargs=argparse.REMAINDER, metavar="-- COMMAND",
                             help="the command to run, after --; it gets your environment and folder unchanged")
+    gpg_help = {
+        "gpg-create": "make a GPG key for REPO, sealed in your <uid>.gpg.ukey (no passphrase of its own: your master password protects it)",
+        "gpg-list": "the repositories that have a GPG key in your store, with its fingerprint and date",
+        "crypt-add-user": "add a GPG user to REPO (unlocked), by a key id or a public key file: git-crypt GPG mode",
+        "crypt-remove-user": "remove a GPG user from REPO (unlocked), then rotate the repository key; the user keeps what they read",
+        "crypt-migrate": "move REPO from its symmetric key (crypt store) to GPG mode: new repository key, the symmetric key dropped",
+        "crypt-users": "the fingerprints of the GPG users of REPO",
+    }
+    for command, text in gpg_help.items():
+        gp = sub.add_parser(command, help=text)
+        if command != "gpg-list":
+            gp.add_argument("repo", nargs="?", default=".", metavar="REPO", help="a work tree (default: .)")
+            gp.add_argument("--name", dest="repo_name", metavar="OWNER/NAME",
+                            help="the name of the repository in your store (default: OWNER/NAME of the origin remote)")
+        gp.add_argument("--email", dest="email_opt", metavar="EMAIL", help="your login, e.g. me@x.org (required)")
+        gp.add_argument("--password-fd", type=int, metavar="N", help="read the master password from file descriptor N")
+        if command == "crypt-add-user":
+            who = gp.add_mutually_exclusive_group(required=True)
+            who.add_argument("--gpg", metavar="KEYID", help="the user's key id (16 hex digits) or fingerprint (40), "
+                                                              "when this store holds the key: your own, or one given before")
+            who.add_argument("--public-key", metavar="FILE", help="the user's public key, a file (armored or binary)")
+        elif command == "crypt-remove-user":
+            gp.add_argument("--gpg", required=True, metavar="KEYID", help="the key id or fingerprint of the user to remove")
+            gp.add_argument("--no-rotate", action="store_true",
+                            help="remove the user's file only, with no new repository key: this revokes nothing already granted")
+        elif command == "crypt-migrate":
+            gp.add_argument("--public-key", action="append", default=[], metavar="FILE",
+                            help="the public key of another user to keep; give it again for each")
     idn = sub.add_parser("identity", help="what each identity holds (list)")
     isub = idn.add_subparsers(dest="identity_action", required=True, metavar="{list}")
     il = isub.add_parser("list", help="per --email given: its keys and crypt repositories; then the files no --email opens. "
@@ -514,6 +557,20 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         _merge(parser, args, "name", required=True)
         return args
     _merge(parser, args, "email", required=True)
+    if args.command in GPG_COMMANDS:
+        for field_name in ("gpg",):
+            keyid = getattr(args, field_name, None)
+            if keyid is not None:
+                try:
+                    setattr(args, field_name, _check_keyid(keyid))
+                except KeyGenError as error:
+                    parser.error(str(error))
+        if getattr(args, "repo_name", None) is not None:
+            try:
+                args.repo_name = _check_crypt_name(args.repo_name)
+            except KeyGenError as error:
+                parser.error(str(error))
+        return args
     if args.command in CRYPT_COMMANDS or args.command == "crypt-run":
         if args.command == "crypt-add":
             args.label = "crypt-add"
@@ -885,7 +942,7 @@ def _where(args: argparse.Namespace) -> int:
     if len(ukeys) >= 2:
         print(f"note: {len(ukeys)} UniversalKeys: one e-mail and master password per person; "
               "several mean a second store was started")
-    wallet = [f for f in files if f.kind in {"ukey", "crypt"}
+    wallet = [f for f in files if f.kind in {"ukey", "crypt", "id", "gpg"}
               and (args.since is None or datetime.datetime.fromtimestamp(f.mtime).date() >= args.since)]
     print("copy to your wallet: " + ("all" if args.since is None else f"changed since {args.since.isoformat()}"))
     for f in wallet:
@@ -1277,6 +1334,13 @@ def _crypt_unlock(args: argparse.Namespace, repo: Path, name: str, unlocked: boo
         print(_relock_line(report))
         return 0
     kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    record = _gpg_record_if_no_symmetric_key(kg, name)
+    if record is not None:  # the GPG path: no symmetric key is held, the key of the gpg file unlocks
+        _relock_warning(_now() + datetime.timedelta(minutes=minutes))
+        report = GitCrypt.unlock_timed(repo, b"", minutes, unlocker=lambda tree: gpg.unlock(tree, record))
+        print(f"unlocked {safe_text(name)}")
+        print(_relock_line(report))
+        return 0
     if not kg.crypt_path().exists():
         raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
     key = kg.crypt_get(name)
@@ -1287,15 +1351,24 @@ def _crypt_unlock(args: argparse.Namespace, repo: Path, name: str, unlocked: boo
     return 0
 
 
+def _gpg_record_if_no_symmetric_key(kg: KeyGen, name: str):
+    """The GPG record of ``name`` when the crypt store holds no symmetric key for it and the gpg file holds a record, else None."""
+    if kg.crypt_path().exists() and name in kg.crypt_names():
+        return None
+    return kg.gpg_get(name) if name in kg.gpg_names() else None
+
+
+
 def _crypt_run(args: argparse.Namespace) -> int:
     """crypt-run [REPO] -- COMMAND: unlock, run, relock in a finally; the status is the command's (A5, S13)."""
     repo = Path(args.repo).expanduser()
     name = args.repo_name or GitCrypt.repo_name(repo)
     unlocked = GitCrypt.is_unlocked(repo)
     kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
-    if not kg.crypt_path().exists():
+    record = _gpg_record_if_no_symmetric_key(kg, name)
+    if not kg.crypt_path().exists() and record is None:
         raise KeyGenError(f"no crypt store for this e-mail and master password: {kg.crypt_path()} does not exist")
-    key = kg.crypt_get(name)
+    key = b"" if record is not None else kg.crypt_get(name)
     timer_set = False
     if not unlocked:  # a fallback timer, so that a killed genkey still ends locked; a repository found open is left open
         try:
@@ -1304,6 +1377,8 @@ def _crypt_run(args: argparse.Namespace) -> int:
         except GitCryptError as error:
             print(f"warning: no fallback relock could be set: {safe_text(str(error))}", file=sys.stderr)
     try:
+        if record is not None:  # the GPG key unlocks; the timer, the relock and the exit status are GitCrypt.run's
+            return GitCrypt.run(repo, b"", list(args.command_argv), unlocker=lambda tree: gpg.unlock(tree, record))
         return GitCrypt.run(repo, key, list(args.command_argv))
     finally:
         if timer_set:
@@ -1352,6 +1427,270 @@ def _crypt(args: argparse.Namespace) -> int:
         return 1
     print(f"{name} is kept in your crypt store: use  genkey crypt-unlock  on any machine that has the file.")
     return 0
+
+
+# ---- GPG mode (ticket GitCryptGpg, AdditionalSpecs 2.6): the commands only collect, check, call and print ----
+
+_NO_KEY = "the public key file holds no usable key"
+_KEYID = re.compile(r"(?:0x)?([0-9A-Fa-f]{16}|[0-9A-Fa-f]{40})")
+
+
+def _check_keyid(text: str) -> str:
+    """A key id (16 hex digits) or a fingerprint (40), any case, upper-cased; anything else is a usage error."""
+    found = _KEYID.fullmatch(text.strip())
+    if not found:
+        raise KeyGenError("--gpg is a key id (16 hex digits) or a fingerprint (40), e.g. 0123456789ABCDEF")
+    return found.group(1).upper()
+
+
+def _crc24(data: bytes) -> int:
+    crc = 0xB704CE
+    for byte in data:
+        crc ^= byte << 16
+        for _ in range(8):
+            crc <<= 1
+            if crc & 0x1000000:
+                crc ^= 0x1864CFB
+    return crc & 0xFFFFFF
+
+
+def _armored(public: bytes) -> str:
+    """The public key as ASCII armor: as it is when it already is, else wrapped (a public key is no secret)."""
+    if public.lstrip().startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+        return public.decode("ascii", "replace").strip()
+    body = base64.b64encode(public).decode("ascii")
+    lines = [body[i:i + 64] for i in range(0, len(body), 64)]
+    check = base64.b64encode(_crc24(public).to_bytes(3, "big")).decode("ascii")
+    return "\n".join(["-----BEGIN PGP PUBLIC KEY BLOCK-----", "", *lines, "=" + check, "-----END PGP PUBLIC KEY BLOCK-----"])
+
+
+def _binary_public_key(data: bytes) -> bytes:
+    """The binary packets of a public key file, armored or not; a secret key or anything else is refused."""
+    head = data.lstrip()[:60]
+    if head.startswith(b"-----BEGIN"):
+        if not head.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----"):
+            raise KeyGenError(_NO_KEY)
+        body, state = [], 0  # 0: before, 1: headers, 2: base64
+        for line in data.decode("ascii", "replace").splitlines():
+            if state == 0:
+                state = 1 if line.startswith("-----BEGIN") else 0
+            elif state == 1:
+                if not line.strip():
+                    state = 2
+            elif line.startswith(("=", "-----")):
+                break
+            else:
+                body.append(line.strip())
+        try:
+            return base64.b64decode("".join(body), validate=True)
+        except ValueError:
+            raise KeyGenError(_NO_KEY) from None
+    return data
+
+
+def _public_key_fingerprint(data: bytes) -> str:
+    """The fingerprint (40 upper-case hex) of a version 4 public key, read from its first packet; no gpg run, no secret."""
+    raw = _binary_public_key(data)
+    try:
+        first = raw[0]
+        if not first & 0x80:
+            raise KeyGenError(_NO_KEY)
+        if first & 0x40:
+            tag, length = first & 0x3F, raw[1]
+            if length < 192:
+                offset = 2
+            elif length < 224:
+                length, offset = ((length - 192) << 8) + raw[2] + 192, 3
+            elif length == 255:
+                length, offset = int.from_bytes(raw[2:6], "big"), 6
+            else:
+                raise KeyGenError(_NO_KEY)
+        else:
+            tag, kind = (first >> 2) & 0xF, first & 3
+            sizes = {0: 1, 1: 2, 2: 4}
+            if kind not in sizes:
+                raise KeyGenError(_NO_KEY)
+            length, offset = int.from_bytes(raw[1:1 + sizes[kind]], "big"), 1 + sizes[kind]
+        body = raw[offset:offset + length]
+        if tag != 6 or len(body) != length or body[0] != 4:
+            raise KeyGenError(_NO_KEY)
+    except IndexError:
+        raise KeyGenError(_NO_KEY) from None
+    return hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body, usedforsecurity=False).hexdigest().upper()
+
+
+def _read_public_key(path: str) -> tuple[str, bytes]:
+    """A public key file: its fingerprint and its bytes, checked before any change."""
+    try:
+        data = Path(path).expanduser().read_bytes()
+    except OSError:
+        raise KeyGenError(f"cannot read the public key file {safe_text(path)}") from None
+    if not data or len(data) > 1 << 20:
+        raise KeyGenError(_NO_KEY)
+    return _public_key_fingerprint(data), data
+
+
+def _gpg_repo(args: argparse.Namespace, *, work_tree: bool = True) -> tuple[Path, str]:
+    """The folder and the name of the repository, before any password: a work tree, and OWNER/NAME."""
+    repo = Path(args.repo).expanduser()
+    if work_tree and not (repo / ".git").exists():
+        raise KeyGenError(f"{safe_text(str(repo))} is not a git work tree")
+    return repo, args.repo_name or GitCrypt.repo_name(repo)
+
+
+def _need_unlocked(repo: Path, name: str) -> None:
+    if not GitCrypt.is_unlocked(repo):
+        raise KeyGenError(f"{safe_text(name)} is locked: unlock it first with genkey crypt-unlock")
+
+
+def _gpg_record(kg: KeyGen, name: str):
+    if name not in kg.gpg_names():
+        raise KeyGenError(f"{safe_text(name)} has no GPG key in this store: run genkey gpg-create first")
+    return kg.gpg_get(name)
+
+
+def _match_keyid(keyid: str, fingerprints) -> list[str]:
+    """Every fingerprint that ``keyid`` (16 or 40 hex digits) names."""
+    return [fp for fp in fingerprints if fp.upper().endswith(keyid)]
+
+
+def _gpg_create(args: argparse.Namespace) -> int:
+    _repo, name = _gpg_repo(args, work_tree=False)
+    fd = args.password_fd
+    master = _secret(MASTER_PROMPT, fd)  # asked once; typed twice only when it would start a store with no sealed file
+    kg = KeyGen(args.email, master)
+    if (fd is None and not kg.gpg_path().exists() and not kg.crypt_path().exists() and not kg.universal_path().exists()
+            and getpass.getpass("Again: ") != master):
+        raise KeyGenError("the two entries differ")
+    if name in kg.gpg_names():
+        raise KeyGenError(f"{safe_text(name)} already has a GPG key in this store: nothing made")
+    record = gpg.make_key(name)
+    kg.gpg_put(name, record)
+    print(f"created a GPG key for {safe_text(name)}")
+    print(f"fingerprint {record.fingerprint}")
+    print("public key (give it to whoever adds you):")
+    print(_armored(record.public))
+    return 0
+
+
+def _gpg_list(args: argparse.Namespace) -> int:
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    names = kg.gpg_names()
+    if not names:
+        print("no GPG key in this store")
+        return 0
+    for name in names:
+        record = kg.gpg_get(name)
+        print(f"{safe_text(name)}  {record.fingerprint}  {record.created}")
+    return 0
+
+
+def _gpg_add_user(args: argparse.Namespace) -> int:
+    repo, name = _gpg_repo(args)
+    public: bytes | None = None
+    fingerprint = ""
+    if args.public_key:  # read and checked before the password is asked
+        fingerprint, public = _read_public_key(args.public_key)
+    if (repo / ".git-crypt").exists():  # a repository git-crypt has not touched is set up by the first user; else it must be open
+        _need_unlocked(repo, name)
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    record = _gpg_record(kg, name)
+    if args.gpg:
+        if _match_keyid(args.gpg, [record.fingerprint]):
+            fingerprint = record.fingerprint
+        else:
+            held = _match_keyid(args.gpg, record.users)
+            if len(held) != 1:
+                raise KeyGenError(f"no key {args.gpg} for {safe_text(name)} in this store: give --public-key FILE")
+            fingerprint = held[0]
+            public = record.users[fingerprint]
+    public_given = None if fingerprint == record.fingerprint else public
+    if fingerprint in gpg.users(repo):
+        raise KeyGenError(f"{fingerprint} is already a user of {safe_text(name)}")
+    done = gpg.add_user(repo, record, public=public_given)
+    if public_given is not None and done not in record.users:  # kept, so a later rotation can add this user again
+        users = {**record.users, done: public_given}
+        try:
+            kg.gpg_put(name, dataclasses.replace(record, users=users), replace=True)
+        except KeyGenError as error:
+            print(f"warning: the public key of {done} was not kept in your store ({safe_text(str(error))}): "
+                  "give it again with --public-key before a rotation", file=sys.stderr)
+    print(f"added {done} to {safe_text(name)}")
+    return 0
+
+
+def _gpg_remove_user(args: argparse.Namespace) -> int:
+    repo, name = _gpg_repo(args)
+    _need_unlocked(repo, name)
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    record = _gpg_record(kg, name)
+    found = _match_keyid(args.gpg, gpg.users(repo))
+    if len(found) != 1:
+        raise KeyGenError(f"{args.gpg} is not a user of {safe_text(name)}")
+    fingerprint = found[0]
+    report = gpg.remove_user(repo, record, fingerprint, rotate=not args.no_rotate)
+    if report.rotated:
+        print(f"removed {fingerprint} from {safe_text(name)}")
+        print(f"rotated the repository key: {len(report.remaining)} user(s) remain, every file re-encrypted, committed")
+        print(f"warning: {fingerprint} keeps anything it already read, and the old history stays readable with the old key: "
+              "change the secrets inside")
+    else:
+        print(f"removed {fingerprint} from {safe_text(name)} (committed)")
+        print("warning: --no-rotate revokes nothing already granted: the old key still opens the old history "
+              "and every clone that holds it")
+    return 0
+
+
+def _gpg_migrate(args: argparse.Namespace) -> int:
+    repo, name = _gpg_repo(args)
+    publics = [_read_public_key(path) for path in args.public_key]  # every file checked before the password
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    if not (kg.crypt_path().exists() and name in kg.crypt_names()):
+        raise KeyGenError(f"{safe_text(name)} holds no symmetric key in the crypt store: nothing to move")
+    record = _gpg_record(kg, name)
+    key = kg.crypt_get(name)
+    was_unlocked = GitCrypt.is_unlocked(repo)
+    report = gpg.migrate(repo, record, key, [data for _fp, data in publics])
+    if not was_unlocked:  # migrate leaves the repository open with the new key: closed by default (S13)
+        try:
+            skipped = GitCrypt.lock_all(repo).skipped
+            why = skipped[0][1] if skipped else ""
+        except GitCryptError as error:
+            why = str(error)
+        if why:
+            print(f"warning: {safe_text(name)} could not be locked again: {safe_text(why)}; run genkey crypt-lock", file=sys.stderr)
+    kept = {fp: data for fp, data in publics if fp != record.fingerprint and fp not in record.users}
+    if kept:
+        try:
+            kg.gpg_put(name, dataclasses.replace(record, users={**record.users, **kept}), replace=True)
+        except KeyGenError as error:
+            print(f"warning: the public keys of the other users were not kept in your store ({safe_text(str(error))}): "
+                  "give them again with crypt-add-user --public-key before a rotation", file=sys.stderr)
+    dropped = kg.crypt_remove(name)
+    print(f"moved {safe_text(name)} to GPG mode: new repository key, {len(report.remaining)} user(s), committed")
+    if dropped:
+        print(f"removed the symmetric key of {safe_text(name)} from the crypt store")
+    print("warning: the old key still opens the old history and any clone that holds it: change the secrets inside")
+    return 0
+
+
+def _gpg_users(args: argparse.Namespace) -> int:
+    repo, name = _gpg_repo(args)
+    kg = KeyGen(args.email, _secret(MASTER_PROMPT, args.password_fd))
+    own = kg.gpg_get(name).fingerprint if name in kg.gpg_names() else ""
+    found = gpg.users(repo)
+    if not found:
+        print("no GPG user")
+        return 0
+    for fingerprint in found:
+        print(f"{safe_text(fingerprint)}  (this store)" if own and fingerprint.upper() == own.upper() else safe_text(fingerprint))
+    return 0
+
+
+def _gpg_command(args: argparse.Namespace) -> int:
+    """gpg-create, gpg-list, crypt-add-user, crypt-remove-user, crypt-migrate, crypt-users (AdditionalSpecs 2.6)."""
+    return {"gpg-create": _gpg_create, "gpg-list": _gpg_list, "crypt-add-user": _gpg_add_user,
+            "crypt-remove-user": _gpg_remove_user, "crypt-migrate": _gpg_migrate, "crypt-users": _gpg_users}[args.command](args)
 
 
 def _identity_list(args: argparse.Namespace) -> int:
@@ -1540,6 +1879,8 @@ def _run(args: argparse.Namespace) -> int:
         return _use(args)
     if args.command in CRYPT_COMMANDS:
         return _crypt(args)
+    if args.command in GPG_COMMANDS:
+        return _gpg_command(args)
     if args.command == "crypt-run":
         return _crypt_run(args)
     if args.command == "identity":
