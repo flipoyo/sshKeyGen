@@ -159,9 +159,9 @@ def test_list_shows_live_then_expired_then_revoked(base, clock, capsys):
     genkey(capsys, "create", "--name", "ci", "--repo", "org1/repo1", "--repo", "org1/repo2", "--lifetime", "2h", "--dir", str(base))
     code, out, _ = genkey(capsys, "list", "--dir", str(base))
     rows = [line.split("\t") for line in out.splitlines()]
-    assert code == 0 and rows[0] == ["NAME", "REPOSITORY", "FINGERPRINT", "ENDS", "STATE", "AGENT"]
+    assert code == 0 and rows[0] == ["NAME", "REPOSITORY", "FINGERPRINT", "ENDS", "STATE", "AGENT", "KIND"]
     assert [r[1] for r in rows[1:]] == ["org1/repo1", "org1/repo2"]
-    assert all(r[4] == "live" and r[5] == "no agent" and r[2].startswith("SHA256:") for r in rows[1:])
+    assert all(r[4] == "live" and r[5] == "no agent" and r[6] == "ssh" and r[2].startswith("SHA256:") for r in rows[1:])
     fingerprint = subprocess.run(["ssh-keygen", "-lf", str(base / "ci/org1/repo1/key.pub")], check=False, capture_output=True, text=True).stdout.split()[1]
     assert rows[1][2] == fingerprint
     assert genkey(capsys, "revoke", "--name", "ci", "--repo", "repo1", "--owner", "org1", "--dir", str(base))[0] == 0
@@ -275,7 +275,7 @@ def test_a_hand_made_key_in_the_layout_is_listed_and_served(base, clock, capsys)
     code, out, err = genkey(capsys, "agent", "--name", "hand", "--dir", str(base))
     assert code == 0, err
     assert "until 2026-12-23T20:00:00Z (36000 seconds)" in out and len(agent_lines(base, "hand")[1]) == 1
-    assert genkey(capsys, "list", "--dir", str(base))[1].splitlines()[1].endswith("live\tserving")
+    assert genkey(capsys, "list", "--dir", str(base))[1].splitlines()[1].endswith("live\tserving\tssh")
 
 
 def test_a_stale_socket_is_replaced(base, clock, capsys):

@@ -1,4 +1,4 @@
-# genkey v2.6.0
+# genkey v2.7.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 
@@ -51,6 +51,7 @@ Eight short cards, in [TUTOS/](TUTOS/README.md). Start with the first one.
 6. [Clean a machine](TUTOS/06_clean_a_machine.md): remove the clipboard, trash and history traces of your keys.
 7. [GPG mode](TUTOS/07_gpg_mode.md): unlock a repository by GPG key, add or remove a person.
 8. [Keys that end](TUTOS/08_temp_keys.md): a read-only key for one repository that stops at an end date.
+9. [A GPG key that ends](TUTOS/09_temp_gpg.md): the same for a git-crypt repository, by GPG key.
 
 Five lines you may be looking for:
 

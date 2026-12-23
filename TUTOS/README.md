@@ -29,6 +29,7 @@ graph LR
 | unlock a git-crypt repository | [05 git-crypt](05_git_crypt.md) | 10 | master password |
 | unlock a repository by GPG key, add or remove a person | [07 GPG mode](07_gpg_mode.md) | 15 | master password |
 | give a repository to a script or a guest for a few hours | [08 keys that end](08_temp_keys.md) | 10 | none |
+| give a repository to a script for a few minutes with a GPG key | [09 a GPG key that ends](09_temp_gpg.md) | 10 | none |
 | leave a machine with no trace of your keys | [06 clean a machine](06_clean_a_machine.md) | 5 | master password (a real clean only) |
 
 ## Where things live

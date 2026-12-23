@@ -234,10 +234,10 @@ def test_list_table_and_agent_column(fakes, capsys):
     code, out, _ = run(capsys, "list", "--dir", temp.dir)
     assert code == 0
     rows = [line.split("\t") for line in out.splitlines()]
-    assert rows[0] == ["NAME", "REPOSITORY", "FINGERPRINT", "ENDS", "STATE", "AGENT"]
-    assert rows[1] == ["ci", "org1/repo1", FP1, "2026-12-23T22:00:00Z", "live", "serving"]
-    assert rows[2][1] == "org1/repo2" and rows[2][-1] == "idle"
-    assert rows[3][-2:] == ["revoked", "-"]
+    assert rows[0] == ["NAME", "REPOSITORY", "FINGERPRINT", "ENDS", "STATE", "AGENT", "KIND"]
+    assert rows[1] == ["ci", "org1/repo1", FP1, "2026-12-23T22:00:00Z", "live", "serving", "ssh"]
+    assert rows[2][1] == "org1/repo2" and rows[2][-2] == "idle"
+    assert rows[3][-3:] == ["revoked", "-", "ssh"]
 
 
 def test_list_without_agent_and_empty(fakes, capsys):
@@ -245,7 +245,7 @@ def test_list_without_agent_and_empty(fakes, capsys):
     code, out, _ = run(capsys, "list", "--dir", temp.dir)
     assert (code, out) == (0, "no temporary key here\n")
     temp.keys = [make_key()]
-    assert run(capsys, "list", "--dir", temp.dir)[1].splitlines()[1].endswith("live\tno agent")
+    assert run(capsys, "list", "--dir", temp.dir)[1].splitlines()[1].endswith("live\tno agent\tssh")
 
 
 def test_list_json_is_stable_and_sorted(fakes, capsys):
@@ -258,7 +258,7 @@ def test_list_json_is_stable_and_sorted(fakes, capsys):
     assert out1 == out2
     rows = json.loads(out1)
     assert [r["repo"] for r in rows] == ["org1/repo1", "org1/repo2"]
-    assert set(rows[0]) == {"name", "repo", "provider", "fingerprint", "created", "expires", "serial", "state", "agent"}
+    assert set(rows[0]) == {"name", "repo", "provider", "fingerprint", "created", "expires", "serial", "state", "agent", "kind"}
     assert [r["agent"] for r in rows] == ["serving", "idle"]
     assert list(rows[0]) == sorted(rows[0])
     temp.keys = []

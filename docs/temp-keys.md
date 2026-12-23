@@ -118,4 +118,41 @@ kill "$SSH_AGENT_PID"     # when no key is left in the agent
   it lived still opens the repository until the public key is removed at the provider.
 - There is no built-in owner: give `--owner` or set `GENKEY_TEMP_OWNER`.
 
+## GPG keys (`--kind gpg`)
+
+`temp create --kind gpg --name N --repo R --dir PATH [--owner OWNER] [--lifetime T]` makes a GPG key for a
+name and one repository, with an end date (1 minute to 30 days, 12 hours by default), as `--kind ssh`
+(the default) makes an ssh key. See [card 09](../TUTOS/09_temp_gpg.md).
+
+```
+PATH/<name>/<owner>/<repo>/gpg/secret.gpg   secret key, mode 0600, no passphrase
+PATH/<name>/<owner>/<repo>/gpg/public.gpg   public key, mode 0644
+PATH/<name>/<owner>/<repo>/gpg/meta.toml    mode 0600
+```
+
+The secret is never in the sealed `<uid>.gpg.ukey`, the archive or the wallet. It enters a throwaway home on
+a tmpfs from stdin only. `create` prints the fingerprint, the armored public key and the line for the
+repository's admin: `genkey crypt-add-user REPO --public-key <folder>/gpg/public.gpg`. A tmpfs `--dir` is
+advised, not required.
+
+**The honest limit.** The key's own end date only stops a new `crypt-add-user`. **An ended key still unlocks a
+repository it was added to**, because git-crypt does not check the date. genkey refuses an ended key itself.
+`revoke` and `expire` remove the secret and print `warning: <fingerprint> is still a user of <owner>/<repo>
+until the repository's admin runs genkey crypt-remove-user REPO --gpg <fingerprint> ...`. Only that rotation
+closes the repository to a copy of the key. What the person already read and the old history stay readable:
+change the secrets inside if that matters. genkey never touches a repository it was not pointed at.
+
+```
+genkey temp unlock [REPO] --name N --dir PATH [--remain MINUTES]
+genkey temp run [REPO] --name N --dir PATH -- COMMAND
+```
+
+Neither asks for a master password or a crypt store. `unlock` relocks after 5 minutes, or `--remain`, never
+later than the key's end date. Both refuse when under a minute is left or the key has ended
+(`<owner>/<repo> key of <name> ended <date>: nothing unlocked`). `run` exits with the command's status and
+leaves an already-open repository open.
+
+`temp list` shows both kinds, with a KIND column at the end and `kind` in `--json`. `temp agent` serves ssh
+keys only. `temp revoke` takes `--kind`, both kinds by default.
+
 Related: [concepts.md](concepts.md), [secrets.md](secrets.md), [clean-up.md](clean-up.md).

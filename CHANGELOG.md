@@ -3,6 +3,20 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.7.0
+
+Nothing breaks: no option, command or file of 2.6.0 changes; the `list` column is appended.
+
+- `genkey temp create --kind gpg` (default `ssh`) makes a temporary GPG key per name and repository, with no passphrase and a key expiry equal to the lifetime. Its secret rests in a
+  0600 file `<folder>/gpg/secret.gpg` (created 0600 from the first byte), with `public.gpg` and `meta.toml` (`kind = "gpg"`, `fingerprint`).
+- New `genkey temp unlock` and `genkey temp run` open a repository with such a key and relock it by the rules of crypt-unlock, never later than the key's end date; `run` gives the status of
+  its command and keeps its fallback timer when a relock was skipped. The secret goes to a throwaway home on a tmpfs by standard input only and is gone after every call.
+- `temp list` has a KIND column at the end and a `kind` key in `--json`; `temp revoke` takes `--kind`; `temp expire` removes the secret and prints the exact `crypt-remove-user` command.
+- Read this plainly: **an ended GPG key still unlocks a repository it was added to before its end.** git-crypt does not look at the end date, so the end date is genkey's own: genkey
+  refuses to unlock with an ended key, but a copy of the secret outside genkey still opens that repository. Only `crypt-remove-user`, which rotates the key, closes the repository to it
+  (a fresh clone; an old commit stays readable).
+- Card `TUTOS/09_temp_gpg.md`, `docs/temp-keys.md`, AdditionalSpecs 2.9 with S26 to S28 and the digest follow.
+
 ## 2.6.0
 
 Nothing breaks, with one change of default to read: **a leftover backup archive is now kept by `genkey local-memory-clean-up` unless you name it.**

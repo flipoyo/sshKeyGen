@@ -20,8 +20,8 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
   the GPG key of a repository, sealed in ``<uid>.gpg.ukey``, and git-crypt's GPG mode (``genkey gpg-create``, ``crypt-add-user``,
   ``crypt-remove-user``, ``crypt-migrate``, ``crypt-users``). The functions stay in the module ``sshKeyGen.gpg``.
 * ``temp`` (``LIFETIME_DEFAULT``, ``LIFETIME_MAX``, ``LIFETIME_MIN``, ``TempError``, ``TempKey``, ``parse_lifetime``) and
-  ``tempagent`` (``ServeLine``, ``ServeReport``): the ssh keys that end of ``genkey temp``. The functions stay in the modules
-  ``sshKeyGen.temp`` and ``sshKeyGen.tempagent``.
+  ``tempagent`` (``ServeLine``, ``ServeReport``): the ssh and gpg keys that end of ``genkey temp``. The functions stay in the
+  modules ``sshKeyGen.temp``, ``sshKeyGen.tempagent`` and ``sshKeyGen.tempgpg`` (``make_temp_key``, ``unlock``, ``run``).
 """
 
 from sshKeyGen.archive import (
@@ -81,6 +81,7 @@ from sshKeyGen.secret import (
 )
 from sshKeyGen.sshconfig import MARK_BEGIN, MARK_END, outside_part, read_part, write_part
 from sshKeyGen.temp import (
+    KINDS,
     LIFETIME_DEFAULT,
     LIFETIME_MAX,
     LIFETIME_MIN,
@@ -108,6 +109,7 @@ __all__ = [
     "GPG_SUFFIX",
     "INDEX_INFO",
     "INDEX_SUFFIX",
+    "KINDS",
     "LIFETIME_DEFAULT",
     "LIFETIME_MAX",
     "LIFETIME_MIN",
