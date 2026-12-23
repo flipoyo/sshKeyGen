@@ -1495,8 +1495,8 @@ packages:
   timestamp: 1797593786301
 - pypi: ./
   name: sshkeygen
-  version: 2.4.0
-  sha256: 91248023a3f30e4dda741337baf05c54045dded841e5df535138a45a6b5b3739
+  version: 2.5.0
+  sha256: 7c817ea8d06444ac25fa63a21038cb82b91bd27fd6bb6e7dee8f2dfadfa2166f
   requires_dist:
   - cryptography>=44
   - bcrypt>=4

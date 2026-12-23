@@ -61,6 +61,15 @@ No logic lives here (ticket, section 3). Every field has a name:
 
     genkey identity list [--email E ...] [--password-fd N ...]       what each identity holds (read-only; ranks, no e-mail, no uid beside it)
 
+    genkey temp create --name N --repo R [--repo R ...] [--owner OWNER] [--provider github|gitlab|codeberg] [--lifetime T] --dir PATH [--dry-run]
+                                                                     a random ssh key per repository that ends (T: 30m, 12h, 7d; default 12h)
+    genkey temp list [--name N] --dir PATH [--json]                  the temporary keys, live, expired or revoked, and whether an agent serves them
+    genkey temp revoke --name N [--repo R ...] [--owner OWNER] --dir PATH [--dry-run]
+                                                                     take keys out of their agent and delete their files
+    genkey temp expire --dir PATH [--dry-run]                        the same for every key whose end has passed
+    genkey temp agent --name N [--name M ...] --dir PATH [--lifetime T] [--ssh-config FILE] [--dry-run]
+                                                                     one ssh-agent of its own per name, the live keys added, the ssh_config lines printed
+
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
                                  [--email E] [--password-fd N]
                                                                      clean what handling secrets leaves on this machine (a real clean asks your master password)
@@ -69,6 +78,10 @@ REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME o
 whatever the URL's form; --name overrides it. With a GPG key in your store (gpg-create) and no symmetric key for
 the repository, crypt-unlock and crypt-run unlock it by that GPG key. The git-crypt key stays in REPO/.git/git-crypt/ while
 the repository is unlocked, until it relocks (crypt-unlock and crypt-run relock by themselves) or genkey crypt-lock.
+
+A temporary key (genkey temp) needs no password and no e-mail: genkey prints its public key and the repository, you register it
+as a read-only deploy key, and it stays registered at the provider until you remove it there. --owner, or the environment value
+GENKEY_TEMP_OWNER, is the owner of a bare repository name; --name is a short label of your own (1 to 16 lower case letters and digits).
 
 A key goes to a git provider (--git-provider github, gitlab or codeberg) or to any ssh
 server (--server NAME, e.g. htb1 or localhost), never both. With neither, genkey makes
@@ -95,6 +108,7 @@ import datetime
 import getpass
 import hashlib
 import importlib
+import json
 import os
 import re
 import shlex
@@ -107,6 +121,7 @@ from sshKeyGen.cleanup.report import safe_text
 from sshKeyGen.gitcrypt import GitCrypt, GitCryptError
 from sshKeyGen.hosts import read_host
 from sshKeyGen.keygen import (
+    DEPLOY_URLS,
     PLATFORMS,
     UNIVERSAL_KEY_DIR,
     UNIVERSAL_KEY_DIR_ENV,
@@ -124,7 +139,7 @@ from sshKeyGen.keygen import (
 CRYPT_COMMANDS = {"crypt-init", "crypt-add", "crypt-unlock"}
 GPG_COMMANDS = {"gpg-create", "gpg-list", "crypt-add-user", "crypt-remove-user", "crypt-migrate", "crypt-users"}
 COMMANDS = {"create", "make-universal", "load", "export", "passphrase", "list", "where", "use", "crypt-lock",
-            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", "deploy", "adopt", *CRYPT_COMMANDS,
+            "local-memory-clean-up", "wallet", "bck-up", "crypt-run", "identity", "deploy", "adopt", "temp", *CRYPT_COMMANDS,
             *GPG_COMMANDS}
 DEFAULT_REMAIN, MAX_REMAIN, RUN_REMAIN = 5, 1440, 60  # minutes: crypt-unlock's default, the longest, crypt-run's fallback timer
 WALLET_TOOLS = {"bitwarden": "bw"}  # the command-line tool of each wallet
@@ -242,6 +257,21 @@ def _index_module():
 def _sshconfig_module():
     """The marked-part module of ~/.ssh/config (H2)."""
     return importlib.import_module("sshKeyGen.sshconfig")
+
+
+def _temp_module():
+    """The temporary keys module (I1), imported only when ``genkey temp`` runs."""
+    return importlib.import_module("sshKeyGen.temp")
+
+
+def _tempagent_module():
+    """The temporary keys' agent module (I1b), imported only when ``genkey temp`` runs."""
+    return importlib.import_module("sshKeyGen.tempagent")
+
+
+def _temp_now() -> datetime.datetime:
+    """The UTC clock of ``genkey temp`` (a test replaces it)."""
+    return datetime.datetime.now(datetime.UTC)
 
 
 def _now() -> datetime.datetime:
@@ -506,6 +536,37 @@ def _parser() -> argparse.ArgumentParser:
                     help="the e-mail of your UniversalKey (a real clean only: it checks your master password)")
     lm.add_argument("--password-fd", type=int, metavar="N",
                     help="read the master password from file descriptor N (a real clean only)")
+    tp = sub.add_parser("temp", help="ssh keys that end: create, list, revoke, expire, agent (no password, no e-mail)")
+    tsub = tp.add_subparsers(dest="temp_action", required=True, metavar="{create,list,revoke,expire,agent}")
+    owner_help = "the owner of a bare repository name (default: the environment value GENKEY_TEMP_OWNER; none is built in)"
+    dir_help = "the folder of the temporary keys: never in a git work tree, not readable by others; a tmpfs is advised"
+    tc = tsub.add_parser("create", help="a random ed25519 key per repository, ending after --lifetime; prints the public keys")
+    tc.add_argument("--name", required=True, metavar="NAME", help="a short label of your own for this set of keys (1 to 16 lower case letters and digits)")
+    tc.add_argument("--repo", action="append", required=True, metavar="R", help="OWNER/NAME, or NAME with --owner (repeatable)")
+    tc.add_argument("--owner", metavar="OWNER", help=owner_help)
+    tc.add_argument("--provider", choices=sorted(PLATFORMS), default="github", help="the git provider (default: github)")
+    tc.add_argument("--lifetime", default="12h", metavar="T", help="how long the keys live: 30m, 12h or 7d, from 1m to 30d (default: 12h)")
+    tc.add_argument("--dir", required=True, metavar="PATH", help=dir_help)
+    tc.add_argument("--dry-run", action="store_true", help="write nothing; print the plain bash that does the same")
+    tl = tsub.add_parser("list", help="the temporary keys, with their state and whether an agent serves them")
+    tl.add_argument("--name", metavar="NAME", help="only this name")
+    tl.add_argument("--dir", required=True, metavar="PATH", help=dir_help)
+    tl.add_argument("--json", action="store_true", help="a list of objects, sorted, instead of the table")
+    tr = tsub.add_parser("revoke", help="take keys out of their agent and delete their files; the public key stays registered")
+    tr.add_argument("--name", required=True, metavar="NAME", help="the name of the keys")
+    tr.add_argument("--repo", action="append", default=[], metavar="R", help="only this repository (repeatable; default: all of the name)")
+    tr.add_argument("--owner", metavar="OWNER", help=owner_help)
+    tr.add_argument("--dir", required=True, metavar="PATH", help=dir_help)
+    tr.add_argument("--dry-run", action="store_true", help="change nothing; print the plain bash that does the same")
+    te = tsub.add_parser("expire", help="revoke every key, of every name, whose end has passed")
+    te.add_argument("--dir", required=True, metavar="PATH", help=dir_help)
+    te.add_argument("--dry-run", action="store_true", help="change nothing; print the plain bash that does the same")
+    ta = tsub.add_parser("agent", help="serve the live keys of NAME from an ssh-agent of its own; print the ssh_config lines")
+    ta.add_argument("--name", action="append", required=True, metavar="NAME", help="a name to serve (repeatable)")
+    ta.add_argument("--dir", required=True, metavar="PATH", help=dir_help)
+    ta.add_argument("--lifetime", default=None, metavar="T", help="drop the keys from the agent after T if that is before their end (default: their end)")
+    ta.add_argument("--ssh-config", metavar="FILE", help="write the ssh_config lines to FILE (never ~/.ssh/config) instead of printing them")
+    ta.add_argument("--dry-run", action="store_true", help="start nothing; print the plain bash that does the same")
     return p
 
 
@@ -550,6 +611,10 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         parser.error(f"--password-fd must be a file descriptor number between 0 and {MAX_FD}")
     if args.command in {"bck-up", "wallet"}:
         return _parse_archive(parser, args)
+    if args.command == "temp":
+        if hasattr(args, "owner"):
+            args.owner = args.owner or ""  # empty: temp.py reads GENKEY_TEMP_OWNER itself
+        return args  # no e-mail, no password
     if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
         return args  # no e-mail, no password (a real clean reads its own, _check_requester)
     if args.command == "use":
@@ -1858,6 +1923,200 @@ def _clean_up(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def _stamp(moment: datetime.datetime) -> str:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.UTC)
+    return moment.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _temp_dir(text: str) -> Path:
+    return Path(os.path.abspath(os.path.expanduser(text)))
+
+
+def _agent_view(directory: Path, keys, tempagent) -> dict[str, tuple[str, frozenset[str]]]:
+    """Per name: the agent's state (none, stale, alive) and the fingerprints it holds. Reads no agent of the caller's."""
+    view: dict[str, tuple[str, frozenset[str]]] = {}
+    for name in sorted({key.name for key in keys}):
+        state = tempagent.probe(directory, name)
+        view[name] = (state, frozenset(tempagent.held(directory, name)) if state == "alive" else frozenset())
+    return view
+
+
+def _temp_create(args: argparse.Namespace, temp) -> int:
+    directory = _temp_dir(args.dir)
+    lifetime = temp.parse_lifetime(args.lifetime)
+    kwargs = {"provider": args.provider, "owner": args.owner or "", "now": _temp_now}
+    if args.dry_run:
+        print("\n".join(temp.plan_create(directory, args.name, args.repo, lifetime, **kwargs)))
+        return 0
+    keys = temp.create(directory, args.name, args.repo, lifetime, **kwargs)
+    for key in keys:
+        url = DEPLOY_URLS[key.provider].format(repo=f"{key.owner}/{key.repo}")
+        print(f"{key.owner}/{key.repo} on {key.provider}: {key.folder}")
+        print(f"public key: {key.public}")
+        print(f"register it as a READ-ONLY deploy key at {url}; it ends {_stamp(key.expires)}")
+    if not _secret_module().is_tmpfs(directory):
+        print(f"advice: {directory} is not on a tmpfs: a key there is a plain file until it ends or is revoked", file=sys.stderr)
+    return 0
+
+
+def _temp_list(args: argparse.Namespace, temp, tempagent) -> int:
+    directory = _temp_dir(args.dir)
+    notes: list[str] = []
+    keys = sorted(temp.list_keys(directory, args.name, now=_temp_now, notes=notes), key=lambda k: (k.name, k.owner, k.repo))
+    for note in notes:
+        print(note, file=sys.stderr)
+    view = _agent_view(directory, [k for k in keys if k.state == "live"], tempagent)
+
+    def agent_of(key) -> str:
+        if key.state != "live":
+            return "-"
+        state, held = view.get(key.name, ("none", frozenset()))
+        if state != "alive":
+            return "no agent"
+        return "serving" if key.fingerprint in held else "idle"
+
+    if args.json:
+        rows = [{"agent": agent_of(k), "created": _stamp(k.created), "expires": _stamp(k.expires), "fingerprint": k.fingerprint,
+                 "name": k.name, "provider": k.provider, "repo": f"{k.owner}/{k.repo}", "serial": k.serial, "state": k.state}
+                for k in keys]
+        print(json.dumps(rows, indent=2, sort_keys=True))
+        return 0
+    if not keys:
+        print("no temporary key here")
+        return 0
+    print("NAME\tREPOSITORY\tFINGERPRINT\tENDS\tSTATE\tAGENT")
+    for k in keys:
+        print(f"{k.name}\t{k.owner}/{k.repo}\t{k.fingerprint or '-'}\t{_stamp(k.expires)}\t{k.state}\t{agent_of(k)}")
+    return 0
+
+
+def _temp_take_back(args: argparse.Namespace, temp, *, revoke: bool) -> int:
+    directory = _temp_dir(args.dir)
+    if args.dry_run:  # the plain bash; nothing changes
+        if revoke:
+            lines = temp.plan_revoke(directory, args.name, args.repo, owner=args.owner or "", now=_temp_now)
+        else:
+            lines = temp.plan_expire(directory, now=_temp_now)
+        print("\n".join(lines) if lines else ("no temporary key to revoke" if revoke else "no temporary key has expired"))
+        return 0
+    notes: list[str] = []
+    if revoke:
+        done = temp.revoke(directory, args.name, args.repo, owner=args.owner or "", now=_temp_now, notes=notes)
+    else:
+        done = temp.expire(directory, now=_temp_now, notes=notes)
+    if not done:
+        print("no temporary key to revoke" if revoke else "no temporary key has expired")
+        return 0
+    for key in done:
+        if revoke:
+            print(f"revoked {key.owner}/{key.repo} of {key.name}")
+        else:
+            print(f"expired {key.owner}/{key.repo} of {key.name} (ended {_stamp(key.expires)})")
+        for note in [n for n in notes if n.endswith(f"agent of {key.name}")]:
+            print(note)
+            notes.remove(note)
+    for note in notes:  # the lines about an agent that stopped, once per name
+        print(note)
+    providers = sorted({key.provider for key in done})
+    print(f"warning: the public key stays registered at {', '.join(providers)} until you remove it there")
+    return 0
+
+
+def _temp_ssh_config_target(text: str | None) -> Path | None:
+    if not text:
+        return None
+    target = Path(os.path.abspath(os.path.expanduser(text)))
+    if target == Path.home() / ".ssh" / "config" or target.resolve() == (Path.home() / ".ssh" / "config").resolve():
+        raise KeyGenError(f"{target} is ~/.ssh/config: genkey never writes there")
+    if inside_git_worktree(target.parent):
+        raise KeyGenError(f"{target} sits inside a git work tree: nothing was written")
+    if target.is_symlink():
+        raise KeyGenError(f"{target} is a symbolic link: nothing was written")
+    return target
+
+
+def _temp_agent(args: argparse.Namespace, temp, tempagent) -> int:
+    directory = _temp_dir(args.dir)
+    lifetime = temp.parse_lifetime(args.lifetime) if args.lifetime else None
+    target = _temp_ssh_config_target(args.ssh_config)
+    names = list(dict.fromkeys(args.name))
+    for name in names:
+        tempagent.socket_path(directory, name)  # a path over 100 bytes is refused before anything starts
+        if not (directory / name).is_dir():
+            raise temp.TempError(f"the key folder of {name} does not exist: nothing to serve")
+    gathered = []
+    for name in names:
+        keys = [k for k in temp.list_keys(directory, name, now=_temp_now) if k.state in {"live", "expired"} and k.public]
+        if not keys:
+            raise temp.TempError(f"the name {name} has no live key")
+        gathered.append((name, keys))
+    config_parts: list[str] = []
+    for name, keys in gathered:
+        report = tempagent.serve(directory, name, keys, lifetime, now=_temp_now, dry_run=args.dry_run)
+        if args.dry_run:
+            if report.started:
+                print(f"ssh-agent -a {shlex.quote(str(report.socket))}")
+            for line in report.lines:
+                if line.status == "added":
+                    print(f"SSH_AUTH_SOCK={shlex.quote(str(report.socket))} ssh-add -t {line.seconds} "
+                          f"{shlex.quote(str(line.key.folder / 'key'))}")
+            continue
+        print(f"SSH_AUTH_SOCK={report.socket}")
+        print(f"agent of {name}: {'started' if report.started else 'reused'}")
+        serving = []
+        for line in report.lines:
+            where = f"{line.key.owner}/{line.key.repo}"
+            if line.status == "added":
+                ends = _temp_now() + datetime.timedelta(seconds=line.seconds)
+                print(f"added {where} until {_stamp(ends)} ({line.seconds} seconds)")
+                serving.append(line.key)
+            elif line.status == "already held":
+                print(f"already held {where}")
+                serving.append(line.key)
+            else:
+                print(f"expired {where}: not added")
+        if serving:
+            config_parts.append(tempagent.config_lines(directory, serving))
+    if config_parts and not args.dry_run:
+        text = "\n\n".join(part.strip("\n") for part in config_parts) + "\n"
+        if target is None:
+            print(text, end="")
+        else:
+            _write_private(target, text)
+            print(f"ssh_config lines written to {target}")
+    return 0
+
+
+def _write_private(target: Path, text: str) -> None:
+    """Write TARGET atomically, mode 0600, through a temp file opened exclusively and never through a link."""
+    if target.is_symlink():
+        raise KeyGenError(f"{target} is a symbolic link: nothing was written")
+    tmp = target.with_name(f".{target.name}.genkey-tmp")
+    if tmp.is_symlink() or tmp.is_file():
+        tmp.unlink()  # a stale leftover (or a planted link: the link itself goes, never its target)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _temp(args: argparse.Namespace) -> int:
+    temp, tempagent = _temp_module(), _tempagent_module()
+    action = args.temp_action
+    if action == "create":
+        return _temp_create(args, temp)
+    if action == "list":
+        return _temp_list(args, temp, tempagent)
+    if action in {"revoke", "expire"}:
+        return _temp_take_back(args, temp, revoke=action == "revoke")
+    return _temp_agent(args, temp, tempagent)
+
+
 def _run(args: argparse.Namespace) -> int:
     if args.command == "local-memory-clean-up":
         return _clean_up(args)
@@ -1873,6 +2132,8 @@ def _run(args: argparse.Namespace) -> int:
         return _adopt(args)
     if args.command == "where":
         return _where(args)
+    if args.command == "temp":
+        return _temp(args)
     if args.command in {"bck-up", "wallet"}:
         return _bck(args)
     if args.command == "use":

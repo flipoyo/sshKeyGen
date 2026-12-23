@@ -3,6 +3,26 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.5.0
+
+Nothing breaks: no command or option of 2.4.0 changes.
+
+- New `genkey temp`, ssh keys that end. `temp create --name N --repo R [--repo R ...] --dir PATH` makes one random ed25519 key per
+  repository, with an end date (`--lifetime` 30m, 12h or 7d, from 1 minute to 30 days, 12 hours by default), and prints the public
+  key and where to register it as a read-only deploy key: genkey holds no provider token and makes no network call. A bare repository
+  name needs `--owner` or the environment value `GENKEY_TEMP_OWNER`: there is no built-in owner.
+- The keys live in `<dir>/<name>/<owner>/<repo>/` (`key` 0600, `key.pub`, `meta.toml`) in 0700 folders, with no passphrase; a tmpfs folder is
+  advised and not required. `--dir` is required and never inside a git work tree or readable by others. `temp list` shows each key, its end,
+  its state and whether an agent serves it (`--json`), `temp revoke` and `temp expire` take keys back.
+- `temp agent --name N` starts one `ssh-agent` per name at `<dir>/<name>.sock`, reuses a live one, replaces a stale socket, adds each live
+  key with `ssh-add -t` to its end date (or `--lifetime`), and prints the `ssh_config` lines that pick the right key for each repository
+  (`IdentityFile <key.pub>`, `IdentitiesOnly yes`, `IdentityAgent <socket>`); `--ssh-config FILE` writes them to a file of your choice, never
+  to `~/.ssh/config`. genkey never uses your own `SSH_AUTH_SOCK`.
+- **`revoke` and `expire` take a key out of its agent before they delete its files**, stop the agent when no key is left, and always say that the
+  public key stays registered at the provider until you remove it there. Every command has `--dry-run`, which writes nothing and prints plain bash.
+- `docs/temp-keys.md` and card 08 explain it, with the by-hand way. New modules `sshKeyGen.temp` and `sshKeyGen.tempagent`. AdditionalSpecs 2.7 and
+  rules S21 to S24 hold the contract. Temporary GPG keys are not part of this release.
+
 ## 2.4.0
 
 Nothing breaks: the symmetric git-crypt commands and every earlier option keep their behaviour.

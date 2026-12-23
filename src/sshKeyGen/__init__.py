@@ -19,6 +19,9 @@ Besides ``KeyGen`` and ``SshKey``, two read-only records describe what genkey fo
 * ``GpgRecord``, ``GPG_INFO``, ``GPG_SUFFIX`` of ``keygen`` and ``gpg`` (``GpgError``, ``RotationReport``, ``throwaway_home``):
   the GPG key of a repository, sealed in ``<uid>.gpg.ukey``, and git-crypt's GPG mode (``genkey gpg-create``, ``crypt-add-user``,
   ``crypt-remove-user``, ``crypt-migrate``, ``crypt-users``). The functions stay in the module ``sshKeyGen.gpg``.
+* ``temp`` (``LIFETIME_DEFAULT``, ``LIFETIME_MAX``, ``LIFETIME_MIN``, ``TempError``, ``TempKey``, ``parse_lifetime``) and
+  ``tempagent`` (``ServeLine``, ``ServeReport``): the ssh keys that end of ``genkey temp``. The functions stay in the modules
+  ``sshKeyGen.temp`` and ``sshKeyGen.tempagent``.
 """
 
 from sshKeyGen.archive import (
@@ -66,6 +69,15 @@ from sshKeyGen.keygen import (
     level_host,
 )
 from sshKeyGen.sshconfig import MARK_BEGIN, MARK_END, outside_part, read_part, write_part
+from sshKeyGen.temp import (
+    LIFETIME_DEFAULT,
+    LIFETIME_MAX,
+    LIFETIME_MIN,
+    TempError,
+    TempKey,
+    parse_lifetime,
+)
+from sshKeyGen.tempagent import ServeLine, ServeReport
 
 try:  # the wallet adapters import keygen, never the reverse; absent only in a trimmed copy
     from sshKeyGen.wallet import (
@@ -101,6 +113,9 @@ __all__ = [
     "GPG_SUFFIX",
     "INDEX_INFO",
     "INDEX_SUFFIX",
+    "LIFETIME_DEFAULT",
+    "LIFETIME_MAX",
+    "LIFETIME_MIN",
     "MARK_BEGIN",
     "MARK_END",
     "MAX_REMAIN",
@@ -132,8 +147,12 @@ __all__ = [
     "PromptSource",
     "RotationReport",
     "SecretSource",
+    "ServeLine",
+    "ServeReport",
     "SshKey",
     "StoreFile",
+    "TempError",
+    "TempKey",
     "UkeyIndex",
     "UniversalKeyError",
     "UnlockReport",
@@ -163,6 +182,7 @@ __all__ = [
     "list_identities",
     "outside_part",
     "pack_store",
+    "parse_lifetime",
     "read_host",
     "read_part",
     "read_secret",
