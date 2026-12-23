@@ -71,7 +71,7 @@ No logic lives here (ticket, section 3). Every field has a name:
                                                                      one ssh-agent of its own per name, the live keys added, the ssh_config lines printed
 
     genkey local-memory-clean-up [--explore | --dry-run] [--full] [--file PATH]... [--repo DIR]... [--os {debian,rhel}] [--yes]
-                                 [--email E] [--password-fd N]
+                                 [--archive-in-wallet FILE]... [--email E] [--password-fd N]
                                                                      clean what handling secrets leaves on this machine (a real clean asks your master password)
 
 REPO is a work tree, `.` by default. A repository is kept under the OWNER/NAME of its origin remote,
@@ -528,6 +528,10 @@ def _parser() -> argparse.ArgumentParser:
     lm.add_argument("--file", action="append", default=[], metavar="PATH", help="a file to clean too (repeatable)")
     lm.add_argument("--repo", action="append", default=[], metavar="DIR",
                     help="lock the git-crypt repositories under DIR, as crypt-lock (repeatable)")
+    lm.add_argument("--archive-in-wallet", action="append", default=[], metavar="FILE",
+                    help="a leftover backup archive (<TS>-<uid>.bck.ukey) that you say is in your wallet: a real clean opens it "
+                    "with your master password and, if it opens, erases it; genkey never asks the wallet. Without this option "
+                    "an archive is kept. Repeatable.")
     lm.add_argument("--os", dest="os_family", choices=["debian", "rhel"], default="debian",
                     help="the system family, for the install hints (default: debian)")
     lm.add_argument("--yes", action="store_true",
@@ -615,7 +619,11 @@ def _parse(argv: list[str]) -> argparse.Namespace:
         if hasattr(args, "owner"):
             args.owner = args.owner or ""  # empty: temp.py reads GENKEY_TEMP_OWNER itself
         return args  # no e-mail, no password
-    if args.command in {"crypt-lock", "where", "local-memory-clean-up"}:
+    if args.command == "local-memory-clean-up":
+        if args.explore and args.archive_in_wallet:
+            parser.error("--archive-in-wallet goes with a real clean or --dry-run, not --explore")
+        return args  # no e-mail, no password (a real clean reads its own, _check_requester)
+    if args.command in {"crypt-lock", "where"}:
         return args  # no e-mail, no password (a real clean reads its own, _check_requester)
     if args.command == "use":
         _merge(parser, args, "email", required=False)
@@ -1836,8 +1844,12 @@ def _explore_lines(env, seams) -> list[str]:
 
 
 def _confirm_texts(plan, full: bool) -> list[str]:
-    keys = [i for i in plan.items if i.key and i.status != "kept"]
+    archive_kind = getattr(cleanup.files, "ARCHIVE_KIND", "backup archive")
+    keys = [i for i in plan.items if i.key and i.status != "kept" and i.kind != archive_kind]
+    archives = sum(1 for i in plan.items if i.kind == archive_kind and i.status == "would-clean")
     lines = [f"{len(keys)} key file(s) out of place ({sum(1 for i in keys if i.place == 'trash')} of them in the trash)"]
+    if archives:
+        lines.append(f"{archives} backup archive(s) you say are in your wallet")
     if full:
         files = sum(1 for i in plan.items if i.place == "history")
         lines.append(f"--full: {files} shell history file(s), the whole clipboard history and the whole trash will be emptied")
@@ -1853,7 +1865,7 @@ def _check_requester(args: argparse.Namespace) -> str | None:
     """Ask the person running a real clean for the master password, and check it against the UniversalKey here.
 
     Returns ``None`` when it opens this machine's UniversalKey for ``--email``, otherwise the sentence to print
-    (nothing is cleaned). The password is read with ``getpass`` or ``--password-fd`` only (S6) and kept in memory
+    (nothing is cleaned). When it accepts, the opened ``KeyGen`` stays in ``args.requester_kg`` (never printed). The password is read with ``getpass`` or ``--password-fd`` only (S6) and kept in memory
     for the check. A machine with no UniversalKey for that e-mail cannot be cleaned: there is nothing to check
     against. Never prints, logs or stores the password.
     """
@@ -1875,7 +1887,33 @@ def _check_requester(args: argparse.Namespace) -> str | None:
         kg.universal_open(path.read_bytes())
     except (KeyGenError, ValueError, KeyError, TypeError):
         return refusal
+    args.requester_kg = kg
     return None
+
+
+ARCHIVE_READ_MAX = 256 * 1024 * 1024
+
+
+def _archive_checker(args: argparse.Namespace):
+    """``check_archive(path) -> str`` for the clean-up: ``""`` when the archive opens with the master password here."""
+    kg = getattr(args, "requester_kg", None)
+
+    def check_archive(path: Path) -> str:
+        if kg is None:
+            return "no master password was checked"
+        try:
+            if path.stat().st_size > ARCHIVE_READ_MAX:
+                return "too big to be an archive (over 256 MiB)"
+            sealed = path.read_bytes()
+        except OSError:
+            return "cannot be read"
+        try:
+            _archive_module().archive_info(kg, sealed)
+        except _archive_module().ArchiveError as error:
+            return (str(error).splitlines() or ["does not open"])[0]
+        return ""
+
+    return check_archive
 
 
 def _clean_up(args: argparse.Namespace) -> int:
@@ -1889,9 +1927,11 @@ def _clean_up(args: argparse.Namespace) -> int:
     if args.explore:
         print("\n".join(_explore_lines(env, seams)))
         return 0
+    archives = tuple(Path(f).expanduser() for f in args.archive_in_wallet)
     options = cleanup.CleanOptions(dry_run=args.dry_run, full=args.full,
                                    files=tuple(Path(f).expanduser() for f in args.file),
-                                   repos=tuple(Path(r).expanduser() for r in args.repo))
+                                   repos=tuple(Path(r).expanduser() for r in args.repo),
+                                   archives=archives)
     if args.dry_run:
         report = cleanup.plan(env, options, seams=seams)
         print("\n".join(report.lines(show_paths=True) + report.summary()))
@@ -1903,6 +1943,8 @@ def _clean_up(args: argparse.Namespace) -> int:
     if refusal:
         print(refusal, file=sys.stderr)
         return 1
+    if archives:
+        options = dataclasses.replace(options, check_archive=_archive_checker(args))
 
     def confirm(plan) -> bool:
         print("\n".join(_plan_lines(plan, False) + _confirm_texts(plan, args.full)))

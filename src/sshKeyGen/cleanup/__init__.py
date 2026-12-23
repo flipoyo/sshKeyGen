@@ -36,6 +36,9 @@ class CleanOptions:
     files: tuple[Path, ...] = ()
     repos: tuple[Path, ...] = ()
     history: bool = True
+    archives: tuple[Path, ...] = ()
+    check_archive: Callable[[Path], str] | None = None
+    """Backup archives named with --archive-in-wallet; ``check_archive`` answers \"\" when one opens with the master password (None under --dry-run)."""
 
 
 def _home_name(path: Path, seams: Seams) -> str:
@@ -111,7 +114,9 @@ def _pass(env: LocalEnv, options: CleanOptions, dry_run: bool, hits: list, seams
     shown, entries = clipboard.clean(env, dry_run, options.full, seams=seams)
     items += shown
     items += files.trash(env, dry_run, options.full, seams=seams, **kw)
-    found = files.out_of_place(env, list(options.files), dry_run, seams=seams, **kw, **hide)
+    found = files.out_of_place(env, list(options.files), dry_run, seams=seams, **kw, **hide,
+                                archives=options.archives,
+                                check_archive=None if options.dry_run else options.check_archive)
     unreadable = getattr(found, "unreadable", 0)
     items += found
     items += files.store_backups(dry_run, seams=seams, **kw, **hide)

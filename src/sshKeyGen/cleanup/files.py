@@ -13,12 +13,14 @@ from __future__ import annotations
 import errno
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
 
 from ..gitcrypt import GIT_SAFE
 from .report import CleanItem, LocalEnv, Seams, ent
 
-__all__ = ["OTHER_KEY", "OTHER_KEY_DETAIL", "key_kind", "out_of_place", "store_backups", "trash"]
+__all__ = ["ARCHIVE_KEPT_DETAIL", "ARCHIVE_KIND", "ARCHIVE_PLAN_DETAIL", "ARCHIVE_SUFFIX", "ARCHIVE_UNOPENED_DETAIL",
+           "OTHER_KEY", "OTHER_KEY_DETAIL", "key_kind", "out_of_place", "store_backups", "trash"]
 
 MAX_SCAN = 1024 * 1024
 _SKIP_DIRS = {".cache", "node_modules", ".pixi"}
@@ -32,6 +34,13 @@ _PEM_SSH = tuple(b"-----BEGIN %s PRIVATE KEY-----" % alg for alg in (b"RSA", b"E
 OTHER_KEY = "other private key"
 """The kind of a private key that is not ssh's: kept, never counted, removed only with ``--file``."""
 OTHER_KEY_DETAIL = "other private key: not touched (name it with --file to remove it)"
+
+ARCHIVE_SUFFIX = ".bck.ukey"
+ARCHIVE_KIND = "backup archive"
+"""A backup archive of the store: kept by the walk, erased only when named with ``--archive-in-wallet``."""
+ARCHIVE_KEPT_DETAIL = "backup archive: not touched (name it with --archive-in-wallet once it is in your wallet)"
+ARCHIVE_UNOPENED_DETAIL = "backup archive: not opened by this master password: kept"
+ARCHIVE_PLAN_DETAIL = "a real run opens it with your master password first"
 
 
 def _seams(seams: Seams | None) -> Seams:
@@ -81,9 +90,11 @@ def key_kind(path: Path, size: int | None = None) -> str:
 
     ``ssh private key`` (an OpenSSH key; a PEM RSA, EC or DSA key named ``id_*`` or with a ``.pub``
     sibling), ``git-crypt key``, ``sealed file``, ``store-named file``; any other private key is
-    ``OTHER_KEY``, which the callers keep.
+    ``OTHER_KEY``, which the callers keep. A name ending ``.bck.ukey`` is ``ARCHIVE_KIND`` (tested first).
     """
     name = path.name
+    if name.endswith(ARCHIVE_SUFFIX):
+        return ARCHIVE_KIND
     if name.endswith(_NAME_SUFFIXES):
         return "store-named file"
     try:
@@ -532,6 +543,7 @@ class _Items(list):
 def out_of_place(
     env: LocalEnv, extra: list[Path], dry_run: bool, *, seams: Seams | None = None,
     expect: dict | None = None, show_paths: bool | None = None,
+    archives: list[Path] | tuple[Path, ...] = (), check_archive: Callable[[Path], str] | None = None,
 ) -> list[CleanItem]:
     """Place 4. Key files found in home, /tmp and the runtime folder, plus the ``--file`` paths.
 
@@ -541,6 +553,11 @@ def out_of_place(
     ``--file`` path names it. One item per file, a file found twice once. A ``--file`` path has its parent resolved
     (``..`` and every link) and every decision runs on the resolved path; one outside home, /tmp and the
     runtime folder is ``could-not`` (``outside this home``).
+
+    A backup archive (``.bck.ukey``) found by the walk is ``kept`` (``ARCHIVE_KEPT_DETAIL``, ``key`` false,
+    never counted, never overwritten). One in ``archives`` is judged like a ``--file`` path and must have the
+    archive name; ``check_archive`` (None under a dry run) answers "" when it opens with the master password:
+    then it is erased and counted once, else it is ``kept`` (``ARCHIVE_UNOPENED_DETAIL``, the reason never shown).
     """
     s = _seams(seams)
     show = dry_run if show_paths is None else show_paths
@@ -584,11 +601,29 @@ def out_of_place(
         else:
             items.append(judge(p, kind, size))
 
-    def keep_other(p: Path) -> None:
+    def keep_other(p: Path, kind: str = OTHER_KEY, detail: str = OTHER_KEY_DETAIL) -> None:
         if p in others or p in done:
             return
         others[p] = len(items)
-        items.append(CleanItem("key-file", _show(p, s.home), "kept", OTHER_KEY_DETAIL, False, OTHER_KEY))
+        items.append(CleanItem("key-file", _show(p, s.home), "kept", detail, False, kind))
+
+    def archive_item(p: Path, size: int) -> CleanItem:
+        """A named archive: judged like a file, then opened with the master password before it is erased."""
+        shown = _show(p, s.home)
+        tracked = _tracked(p, s)
+        if tracked is None:
+            return CleanItem("key-file", shown, "kept", "could not tell if git tracks it", True, ARCHIVE_KIND)
+        if tracked:
+            return CleanItem("key-file", shown, "kept", "tracked by git", True, ARCHIVE_KIND)
+        if check_archive is None:
+            return CleanItem("key-file", shown, "would-clean", ARCHIVE_PLAN_DETAIL, True, ARCHIVE_KIND, _ident(p))
+        try:
+            reason = check_archive(p)
+        except Exception:  # noqa: BLE001 - a checker that fails did not open it
+            reason = "error"
+        if reason:  # the reason is never printed
+            return CleanItem("key-file", shown, "kept", ARCHIVE_UNOPENED_DETAIL, False, ARCHIVE_KIND)
+        return _key_item("key-file", p, ARCHIVE_KIND, size, dry_run, s, expect)
 
     roots: list[tuple[Path, bool]] = [(rhome, False)]
     for r in (s.tmp, Path(s.environ["XDG_RUNTIME_DIR"]) if s.environ.get("XDG_RUNTIME_DIR") else None):
@@ -602,37 +637,57 @@ def out_of_place(
             kind = key_kind(p, extra_info.st_size)
             if kind == OTHER_KEY:
                 keep_other(p)
+            elif kind == ARCHIVE_KIND:
+                keep_other(p, ARCHIVE_KIND, ARCHIVE_KEPT_DETAIL)
             elif kind:
                 consider(p, kind, extra_info.st_size)
     items.unreadable = len(unread)
 
     in_store = lambda p: _under(p, store) or _under(p, _store_dir(s))
-    for raw in extra:
+    def named(raw: Path, archive: bool) -> None:
         p = _resolve(raw)
         shown = _show(p, s.home)
         if in_store(p) and not show:
             shown = f"{_show(_store_dir(s), s.home)}/<store file>"
         if not any(_under(p, r) for r, _own in roots):
             items.append(CleanItem("key-file", shown, "could-not", "outside this home"))
-            continue
+            return
         try:
             st = p.lstat()
         except FileNotFoundError:
             items.append(CleanItem("key-file", shown, "not-found"))
-            continue
+            return
         except OSError as exc:
             items.append(CleanItem("key-file", shown, "could-not", _why(exc)))
-            continue
+            return
         if stat.S_ISLNK(st.st_mode):
             items.append(CleanItem("key-file", shown, "could-not", "a symbolic link"))
         elif not stat.S_ISREG(st.st_mode):
             items.append(CleanItem("key-file", shown, "could-not", "not a regular file"))
+        elif archive and not p.name.endswith(ARCHIVE_SUFFIX):
+            items.append(CleanItem("key-file", shown, "could-not", "not a backup archive: its name must end .bck.ukey"))
         elif (why := _proper_or_wallet(p, s)):
             items.append(CleanItem("key-file", shown, "could-not", why))
+        elif archive:
+            if p in done:
+                return
+            done.add(p)
+            item = archive_item(p, st.st_size)
+            if p in others:
+                items[others.pop(p)] = item
+            else:
+                items.append(item)
+        elif p.name.endswith(ARCHIVE_SUFFIX):  # --file never erases an archive: --archive-in-wallet does
+            keep_other(p, ARCHIVE_KIND, ARCHIVE_KEPT_DETAIL)
         elif p in done:
-            continue
+            return
         else:
             consider(p, key_kind(p, st.st_size) or "named file", st.st_size)
+
+    for raw in extra:
+        named(raw, False)
+    for raw in archives:
+        named(raw, True)
     return items
 
 

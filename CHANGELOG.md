@@ -3,6 +3,22 @@
 Versions follow [Semantic Versioning](https://semver.org). The version is written in
 `pyproject.toml`, `pixi.toml` and `src/sshKeyGen/keygen.py`; a test keeps the three equal.
 
+## 2.6.0
+
+Nothing breaks, with one change of default to read: **a leftover backup archive is now kept by `genkey local-memory-clean-up` unless you name it.**
+
+- A backup archive `<TS>-<uid>.bck.ukey` found outside the store used to be erased by a real clean-up as if it were a copy of a sealed file; it is not a copy, and
+  it may be your only backup. It is now kept and said (`backup archive: not touched (name it with --archive-in-wallet once it is in your wallet)`), not counted, with or without `--full`.
+- New `genkey local-memory-clean-up --archive-in-wallet FILE` (repeatable) erases one you say is in your wallet. genkey never asks the wallet: the file must pass the usual checks
+  (a regular file, not a link, not tracked by git, not in the store, under your home), its name must end `.bck.ukey`, and **a real clean opens it with your master password first**
+  (not opened: kept, said). It is then overwritten once and removed, counted as one hidden key, and the confirmation says `<A> backup archive(s) you say are in your wallet`.
+  `--dry-run` plans it and asks nothing; with `--explore` it is a usage error. `--file` never erases an archive.
+- `GitCryptError` has a typed flag `stdin_unsupported`, set in one place from a table of git-crypt's own refusal texts, and the tmpfs fallback of the key unlock takes it only then,
+  instead of looking for words in a message. Both installed git-crypt versions (0.6.0 and 0.8.0) read `unlock -` from standard input, so no installed version reaches the fallback: the
+  flag makes it honest and testable.
+- The wallet names are imported directly in `sshKeyGen`, with no `try/except ImportError`. AdditionalSpecs 2.8 and rule S25 hold the contract, and 2.4 and `docs/secrets.md` now say that
+  identity here means an e-mail with its master password, never a git identity.
+
 ## 2.5.0
 
 Nothing breaks: no command or option of 2.4.0 changes.

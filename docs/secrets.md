@@ -67,4 +67,9 @@ back what they have: they keep what they already read, the OLD HISTORY stays rea
 old key, and any old clone keeps it. Change the secrets inside. `--no-rotate` removes the file
 only and revokes nothing already granted. Steps: [card 07](../TUTOS/07_gpg_mode.md).
 
+## Listing what an e-mail holds
+
+`genkey identity list --email me@x.org` is read-only and lists the keys sealed under that e-mail.
+Identity here means an e-mail with its master password, never a git identity.
+
 Why the sealed files hold: [concepts.md](concepts.md).

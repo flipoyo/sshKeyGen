@@ -94,8 +94,8 @@ class CleanItem:
     key: bool = False
     """A hidden key: counted by ``hidden keys found``."""
     kind: str = ""
-    """For key items: ``ssh private key``, ``git-crypt key``, ``sealed file``, ``store-named file``, ``named file``
-    or ``other private key`` (named with ``--file``). A kept other private key has this kind and ``key`` false."""
+    """For key items: ``ssh private key``, ``git-crypt key``, ``sealed file``, ``store-named file``, ``named file``, ``backup archive`` (kept; erased only when named
+    with ``--archive-in-wallet``) or ``other private key`` (named with ``--file``). A kept other private key has this kind and ``key`` false."""
 
     ident: tuple | None = field(default=None, compare=False, repr=False)
     """For a file to overwrite: ``(st_dev, st_ino, parent realpath)`` as the plan saw it (D7); never printed."""
@@ -261,3 +261,5 @@ class CleanOptions:
     repos: tuple[Path, ...] = ()
     history: bool = True
     """False for callers such as crypt-run, which skip place 8."""
+    archives: tuple[Path, ...] = ()
+    check_archive: Callable[[Path], str] | None = None

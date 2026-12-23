@@ -44,6 +44,8 @@ You should see: one line per place (`cleaned`, `not found`, `kept` or `could not
 
 By default it removes only ssh keys, git-crypt keys and copies of your sealed files; any other private key (TLS, PGP, another project's) is listed as `other private key: not touched` and left alone unless you name it with `--file PATH`.
 
+A leftover backup archive (`<TS>-<uid>.bck.ukey`) is kept: it may be your only backup (`backup archive: not touched`). Once it is in your wallet, check the entry yourself, then name it with `--archive-in-wallet FILE`: a real clean opens it with your master password and erases it only if it opens. Details: [docs/clean-up.md](../docs/clean-up.md).
+
 A real clean also unloads the keys from the ssh-agent's memory (`ssh-add -D`; no key file is touched). Over `ssh -A` the agent seen on the host is the one of the machine you came from, so its keys are unloaded too.
 
 ## Empty everything with --full

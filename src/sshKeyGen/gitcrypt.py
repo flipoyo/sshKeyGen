@@ -70,7 +70,27 @@ def safe_env(base: dict[str, str] | None = None) -> dict[str, str]:
 
 
 class GitCryptError(KeyGenError):
-    """git-crypt or git refused, or the repository is not in a state the action needs."""
+    """git-crypt or git refused, or the repository is not in a state the action needs.
+
+    ``stdin_unsupported`` is True only when git-crypt said it cannot read the key from standard input
+    (``STDIN_REFUSALS``); no caller reads the message text (S25).
+    """
+
+    def __init__(self, message: str = "", *, stdin_unsupported: bool = False) -> None:
+        super().__init__(message)
+        self.stdin_unsupported = stdin_unsupported
+
+
+# git-crypt's own refusal texts for a key it cannot read from standard input (case sensitive).
+STDIN_REFUSALS: tuple[str, ...] = (
+    "-: unable to read key file",
+    "I/O error: basic_filebuf::underflow error reading the file",
+)
+
+
+def _is_stdin_refusal(stderr: str) -> bool:
+    """Whether the full stderr holds one of git-crypt's standard-input refusal texts."""
+    return any(text in stderr for text in STDIN_REFUSALS)
 
 
 @dataclass(frozen=True)
@@ -116,7 +136,8 @@ def _run(args: list[str], cwd: Path, data: bytes | None = None, *, extra_env: di
         raise GitCryptError(f"{args[0]} could not be run: {exc.strerror or 'error'}") from exc
     if done.returncode != 0:
         why = _tail(done.stderr) or f"exit status {done.returncode}"
-        raise GitCryptError(f"{shown} failed: {why}")
+        flag = args[:3] == ["git-crypt", "unlock", "-"] and _is_stdin_refusal(done.stderr.decode("utf-8", "replace"))
+        raise GitCryptError(f"{shown} failed: {why}", stdin_unsupported=flag)
     return done.stdout
 
 

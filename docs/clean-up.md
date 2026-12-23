@@ -103,6 +103,23 @@ of a file of 1 MiB or less are read.
   even with `--full`. `--dry-run` shows its path; a real run shows only the kind.
 - Any file you name with `--file PATH`, with the same protections as above.
 
+## A backup archive
+
+A leftover `<TS>-<uid>.bck.ukey`, made by `genkey bck-up create`, is **kept** by default: it is no copy
+of a store file and may be your only backup. The report says `backup archive: not touched (name it
+with --archive-in-wallet once it is in your wallet)`. Earlier versions removed it as a sealed-file copy.
+
+`--archive-in-wallet FILE` (repeatable) says the archive is already in your wallet. genkey never asks
+the wallet: only you can know, so check the wallet entry yourself first. A real clean opens the archive
+with your master password and, only if it opens, erases it (overwritten once, then removed) and counts it
+in `hidden keys found`. A file that does not open (wrong password, another person's archive, a damaged
+file) is kept and said. The name must end `.bck.ukey`; links, git-tracked files, files in the store and
+paths outside your home, `/tmp` and the runtime folder are refused.
+
+- `--dry-run` asks no password and says `a real run opens it with your master password first`.
+- `--explore` with the option is a usage error (exit 2).
+- The confirmation shows `<A> backup archive(s) you say are in your wallet` only when A is not zero.
+
 ## Missing tools, Debian and RHEL
 
 Nothing is installed: genkey prints the command, you run it. With `--os debian` (the default) it is

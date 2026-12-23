@@ -166,8 +166,7 @@ def _unlock(repo: Path, buf: bytearray) -> None:
     try:
         GitCrypt.unlock(repo, bytes(buf))
     except GitCryptError as exc:
-        text = str(exc).lower()
-        if "stdin" in text or "standard input" in text:
+        if exc.stdin_unsupported:
             _unlock_with_file(repo, buf)
             return
         raise

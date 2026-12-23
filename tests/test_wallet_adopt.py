@@ -260,7 +260,7 @@ def test_buffer_is_wiped_even_when_it_fails(kg, fake_gc, tmp_path, monkeypatch):
 
 
 def test_no_tmpfs_means_refusal_when_stdin_is_unsupported(kg, fake_gc, tmp_path, monkeypatch):
-    fake_gc(unlock_error=GitCryptError("git-crypt failed: cannot read stdin"))
+    fake_gc(unlock_error=GitCryptError("git-crypt failed: x", stdin_unsupported=True))
     monkeypatch.setattr(secret, "_tmpfs_folder", lambda: None)
     with pytest.raises(GitCryptError, match="no tmpfs folder is available: nothing done"):
         adopt_from_wallet(kg, tmp_path, FakeWallet(), "i")

@@ -1,4 +1,4 @@
-# genkey v2.5.0
+# genkey v2.6.0
 ## pixi CLI for secured ssh keys generation
 *Created: 2026-10-30*
 

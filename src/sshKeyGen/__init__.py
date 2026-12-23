@@ -41,6 +41,7 @@ from sshKeyGen.deploy import DeployLine, adopt, block_text, record, short_host
 from sshKeyGen.gitcrypt import DEFAULT_REMAIN, MAX_REMAIN, GitCrypt, GitCryptError, LockReport, UnlockReport
 from sshKeyGen.gpg import GpgError, RotationReport, throwaway_home
 from sshKeyGen.hosts import HostEntry, read_host
+from sshKeyGen.identity import IdentityList, IdentityView, KeyView, list_identities
 from sshKeyGen.index import HostRecord, UkeyIndex
 from sshKeyGen.keygen import (
     BACKUP_INFO,
@@ -68,6 +69,16 @@ from sshKeyGen.keygen import (
     key_name,
     level_host,
 )
+from sshKeyGen.secret import (
+    AttachmentSource,
+    FdSource,
+    PromptSource,
+    SecretSource,
+    adopt_from_wallet,
+    is_tmpfs,
+    read_secret,
+    wipe,
+)
 from sshKeyGen.sshconfig import MARK_BEGIN, MARK_END, outside_part, read_part, write_part
 from sshKeyGen.temp import (
     LIFETIME_DEFAULT,
@@ -78,28 +89,12 @@ from sshKeyGen.temp import (
     parse_lifetime,
 )
 from sshKeyGen.tempagent import ServeLine, ServeReport
-
-try:  # the wallet adapters import keygen, never the reverse; absent only in a trimmed copy
-    from sshKeyGen.wallet import (
-        WALLETS,
-        BitwardenAdapter,
-        WalletAdapter,
-        WalletError,
-        get_adapter,
-    )
-except ImportError:  # pragma: no cover
-    pass
-
-from sshKeyGen.identity import IdentityList, IdentityView, KeyView, list_identities
-from sshKeyGen.secret import (
-    AttachmentSource,
-    FdSource,
-    PromptSource,
-    SecretSource,
-    adopt_from_wallet,
-    is_tmpfs,
-    read_secret,
-    wipe,
+from sshKeyGen.wallet import (
+    WALLETS,
+    BitwardenAdapter,
+    WalletAdapter,
+    WalletError,
+    get_adapter,
 )
 
 __all__ = [
